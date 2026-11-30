@@ -1,6 +1,7 @@
 """Plan, run and verify exhaustive R2-A interventions on the sealed replay."""
 
 from collections import Counter
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -92,6 +93,21 @@ def selected_pairs(dataset, obs_ids):
     return [pair for pair in dataset["pairs"] if pair["id"] in obs_ids and pair["ood"] in obs_ids]
 
 
+def same_metrics(expected, stored, norm_fields):
+    """Allow float64 reduction rounding across BLAS implementations."""
+    if expected.keys() != stored.keys():
+        return False
+    for key, value in expected.items():
+        if key not in norm_fields:
+            if value != stored[key]:
+                return False
+            continue
+        a, b = np.asarray(value), np.asarray(stored[key])
+        if a.shape != b.shape or not np.allclose(a, b, rtol=1e-12, atol=0):
+            return False
+    return True
+
+
 def unit_result(directory, unit, dataset, baseline, capture_records):
     status = read_json(directory / "status.json")
     if status["unit"] != unit or status["status"] != "PASS":
@@ -139,11 +155,15 @@ def unit_result(directory, unit, dataset, baseline, capture_records):
                 or arrays["action_tokens"].shape != (8, 7) or arrays["action_tokens"].dtype.kind not in "iu"
                 or not np.array_equal((arrays["action.logits"].argmax(-1) + lo).reshape(8, 7),
                                       arrays["action_tokens"])
-                or activation_difference(base["action.logits"], arrays["action.logits"])
-                   != row["functional"]["action.logits"]
-                or differences(base["actions"], arrays["actions"], base["action_tokens"],
-                               arrays["action_tokens"]) != row["direct"]):
-            raise ValueError("Invalid token decode or direct effect")
+                ):
+            raise ValueError(f"Invalid token decode: {directory.name}/{obs_id}")
+        if not same_metrics(activation_difference(base["action.logits"], arrays["action.logits"]),
+                            row["functional"]["action.logits"], {"l2"}):
+            raise ValueError(f"Invalid action-logit effect: {directory.name}/{obs_id}")
+        if not same_metrics(differences(base["actions"], arrays["actions"], base["action_tokens"],
+                                        arrays["action_tokens"]), row["direct"],
+                            {"translation_command_l2", "rotation_vector_command_l2"}):
+            raise ValueError(f"Invalid direct effect: {directory.name}/{obs_id}")
         for selector, metric in row["functional"].items():
             if (not np.isfinite([metric["l2"], metric["max_abs"]]).all()
                     or min(metric["l2"], metric["max_abs"]) < 0
@@ -158,8 +178,11 @@ def unit_result(directory, unit, dataset, baseline, capture_records):
                  "variant": dataset["observations"][p["ood"]]["variant"],
                  **pair_change(refs[p["id"]], refs[p["ood"]], actions[p["id"]], actions[p["ood"]])}
                 for p in selected_pairs(dataset, actions)]
-    if expected != result["pairs"]:
-        raise ValueError("Invalid paired action response evidence")
+    if len(expected) != len(result["pairs"]) or any(
+        not same_metrics(pair, stored, {"translation_l2", "rotation_vector_l2"})
+        for pair, stored in zip(expected, result["pairs"])
+    ):
+        raise ValueError(f"Invalid paired action response evidence: {directory.name}")
     return result
 
 
@@ -179,12 +202,12 @@ def validate(root, out, replay):
     dataset = read_json(replay / "dataset.json")
     captures = read_json(replay / "captures.json")
     expected = dict(units(experiment, dataset, mode))
+    baseline = lru_cache(maxsize=36)(lambda obs_id: r1_baseline(replay, captures, obs_id))
     done = set()
     for directory in sorted((out / "units").iterdir()):
         if not directory.is_dir() or directory.name not in expected:
             raise ValueError(f"Unexpected unit: {directory}")
-        unit_result(directory, expected[directory.name], dataset,
-                    lambda obs_id: r1_baseline(replay, captures, obs_id), captures["policies"]["grpo"])
+        unit_result(directory, expected[directory.name], dataset, baseline, captures["policies"]["grpo"])
         done.add(directory.name)
     status = "PARTIAL"
     if done == expected.keys():

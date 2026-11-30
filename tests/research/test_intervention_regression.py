@@ -8,12 +8,19 @@ from scripts.common.integrity import array_hash, sha
 from scripts.research.capture_contract import SELECTORS
 from scripts.research.core.artifacts import write_json
 from scripts.research.data.camera_pairs import save_arrays
-from scripts.research.experiments.module_rollback import unit_result, units
+from scripts.research.experiments.module_rollback import same_metrics, unit_result, units
 from scripts.research.metrics.action import differences
 from scripts.research.metrics.intervention import activation_difference
 
 
 class UnitEvidenceTests(unittest.TestCase):
+    def test_only_norm_reductions_allow_rounding(self):
+        expected = {"l2": [0.0, 1.0], "raw": [0.0, 1.0]}
+        self.assertTrue(same_metrics(expected, dict(expected, l2=[0.0, 1 + 1e-15]), {"l2"}))
+        self.assertFalse(same_metrics(expected, dict(expected, l2=[1e-15, 1.0]), {"l2"}))
+        self.assertFalse(same_metrics(expected, dict(expected, raw=[0.0, 1 + 1e-15]), {"l2"}))
+        self.assertFalse(same_metrics(expected, dict(expected, l2=[0.0, 1.01]), {"l2"}))
+
     def test_plan_has_three_alphas_for_every_safe_leaf(self):
         plan = {"inventory": {"leaves": {
             "a": {"region": "transformer.0", "status": "NO_UPDATE", "parameters": ["a.w"], "elements": 1},

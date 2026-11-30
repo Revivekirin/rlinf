@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "alpha": 0.0,
+  "policy_seed": 3101,
+  "smoke_horizon": 32,
+  "diagnostic_horizon": 520,
+  "diagnostic_trial": 0,
+  "camera_selection": "highest sealed R1 severity per original task",
+  "selection": "within-region descending rank sum of paired RMS, absolute canonical/shifted contrast, and paired RMS per relative edit; plus low-response control"
+}

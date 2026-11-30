@@ -12,9 +12,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--r1", required=True, type=Path)
+    parser.add_argument("--evaluation", choices=("open-loop", "closed-loop"), default="open-loop")
     args = parser.parse_args()
     try:
-        status = validate(Path(__file__).resolve().parents[3], args.run.resolve(), args.r1.resolve())
+        if args.evaluation == "closed-loop":
+            from scripts.research.core.r1 import validate_run
+            from scripts.research.experiments.closed_loop import validate_closed_loop
+
+            validate_run(Path(__file__).resolve().parents[3], args.r1.resolve())
+            status = validate_closed_loop(args.run.resolve(), args.r1.resolve())
+        else:
+            status = validate(Path(__file__).resolve().parents[3], args.run.resolve(), args.r1.resolve())
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
