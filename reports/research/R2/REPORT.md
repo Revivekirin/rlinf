@@ -64,7 +64,7 @@ run_id="r2a-full-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 | A · CPU and frozen protocol | PASS. R2-A revalidated as FULL_PASS. All alpha=0 selection inputs checked against their sealed measurements. [Frozen selection and cases](../../../outputs/research/R2B/r2b-gate-b-local-20261130/manifest.json) |
 | B · Real simulator smoke | Server4 runner and separate offline validator both reported SMOKE_PASS for `r2b-smoke-20261130T023017Z-3579662`, covering all 10 planned episodes. All reached the 32-step smoke horizon. Local artifact transfer is pending. |
 | C · Diagnostic outcomes | DIAGNOSTIC_PASS on server4 and in local offline verification. All 60 planned episodes verified. [Full outcome summary](../../../outputs/research/R2B/r2b-diagnostic-summary-20261130/validation.json) |
-| D · Independent outcomes | Protocol frozen and CPU-tested. Simulator engineering check blocked locally. 0 of 144 episodes. |
+| D · Independent outcomes | HELDOUT_PASS on server4 and locally. All 144 episodes and the engineering checks verified. [Outcome summary](../../../outputs/research/R2B/r2b-independent-summary-20261130/validation.json) |
 
 **Candidates at alpha=0.** DINOv2 block 2 norm2, SigLIP block 20 norm2, projector fc3, transformer layer 8 attention v_proj, layer 29 MLP down_proj, LM input embedding, LM output projection, and LM final norm as the low-response control. Selection uses within-region ranks for paired response, camera contrast, and response per unit of effective weight change. Unmodified SFT and GRPO are controls. No independent or held-out outcomes entered selection.
 
@@ -78,7 +78,7 @@ R1 stores simulator state and camera evidence. R2-B regenerates the initial cont
 | Transformer L29 MLP down_proj | 2/3 | 1/3 | 1 / 0 |
 | Other five rollbacks, each | 2/3 | 0/3 | 0 / 0 |
 
-All canonical outcomes matched GRPO state by state. All three shifted gains occurred on the same Object state and camera. The denominator is one state per original task, with two paired views per state. Independent evaluation is still pending.
+All canonical outcomes matched GRPO state by state. All three shifted gains occurred on the same Object state and camera. The denominator is one state per original task, with two paired views per state. Gate D results are reported below.
 
 ![R2-B diagnostic outcomes by policy and camera](figures/r2b-diagnostic-outcomes.png)
 
@@ -124,7 +124,7 @@ After `SMOKE_PASS`, use a fresh run ID and add `--rollout-phase diagnostic --smo
 
 Trials 3 and 4 are disjoint from R1/R2-A and Gate C. The shifted camera IDs come from the pinned heldout manifest and exclude R1 and pilot IDs. The new tasks are new to this screening sequence. Historical nominal or external exposure remains possible. Same-simulator state and camera geometry are measured and sealed before policy execution. Duplicate physical states or shifted geometry overlapping R1 block the run.
 
-**D1 PASS:** 162 tests passed, 1 skipped, and 15 subtests passed. [Test log](../../../outputs/research/R2B/r2b-d1-20261130/pytest.log) **D2 BLOCKED locally:** missing `robosuite`, zero episodes. **D3 NOT_STARTED.** The cap is 74,880 action steps, with at most 24 episodes per batch. Gate C used 22,775 actual steps and 2,858 policy queries. At equal workload per episode, Gate D projects 54,660 steps and about 6,859 queries. Measure Gate C wall time on its original server before Gate D. The wall-time estimate is 2.4× that measurement and must stay within four hours for this protocol.
+**D1 PASS:** 162 tests passed, 1 skipped, and 15 subtests passed. [Test log](../../../outputs/research/R2B/r2b-d1-20261130/pytest.log) **D2 PASS on server4:** run `r2b-independent-20261130T055801Z-3655414` reported 12/144 verified episodes and `engineering: PASS`. **D3 HELDOUT_PASS on server4 and locally:** `r2b-independent-20261130T055801Z-3655414` reported 144/144 episodes with `engineering: PASS`. The cap is 74,880 action steps, with at most 24 episodes per batch. Gate C used 22,775 actual steps and 2,858 policy queries. At equal workload per episode, Gate D projects 54,660 steps and about 6,859 queries. Measure Gate C wall time on its original server before Gate D. The wall-time estimate is 2.4× that measurement and must stay within four hours for this protocol.
 
 Run D2 in the same PLUS/CUDA environment and with the exports above. Sync the new code and config first. A fresh D2 ID will also be the ID for later D3 batches.
 
@@ -159,4 +159,22 @@ printf 'Run ID: %s · Gate C wall seconds: %s\n' "$run_id" "$wall"
   --r2a-summary "$summary" --run-id "$run_id"
 ```
 
-D2 executes the first preregistered paired state under all six policies. Its expected result is `PARTIAL`, `engineering: PASS`, `episodes: 12`, `expected: 144`. After confirming that result, resume with the same arguments and ID, replacing `--engineering` with `--max-units 24 --resume "outputs/research/R2B/$run_id"`. Keep the original wall-time input or omit it on resume to reuse the frozen value. The offline validator uses `--evaluation closed-loop --r1 "$r1"` and the run directory. `HELDOUT_PASS` requires 144 verified episodes. Outcomes and task-cluster intervals remain unmeasured. R3/R4 decisions await independent results.
+D2 executes the first preregistered paired state under all six policies. Its expected result is `PARTIAL`, `engineering: PASS`, `episodes: 12`, `expected: 144`. After confirming that result, resume with the same arguments and ID, replacing `--engineering` with `--max-units 24 --resume "outputs/research/R2B/$run_id"`. Keep the original wall-time input or omit it on resume to reuse the frozen value. The offline validator uses `--evaluation closed-loop --r1 "$r1"` and the run directory. `HELDOUT_PASS` requires 144 verified episodes.
+
+
+| Policy | Canonical /12 | Shifted /12 | Shifted gained / lost vs GRPO | Shifted on new states /6 | Shifted on new tasks /6 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GRPO | 10 | 3 | 0 / 0 | 2 | 1 |
+| SFT | 7 | 1 | 0 / 2 | 1 | 0 |
+| DINOv2 B2 norm2 | 10 | 2 | 0 / 1 | 2 | 0 |
+| L8 attention v_proj | 10 | 1 | 1 / 3 | 1 | 0 |
+| L29 MLP down_proj | 9 | 2 | 1 / 2 | 2 | 0 |
+| Projector fc3 control | 8 | 2 | 1 / 2 | 2 | 0 |
+
+All three shifted gains, including the negative control, occurred on the same Spatial state `libero_spatial-t01-s03`. Each edit had lower aggregate shifted success than GRPO. None of the four edits recovered the one shifted success GRPO recorded on the new-task subset. On canonical views, L29 down_proj lost one matched GRPO success and fc3 lost two. DINOv2 and L8 v_proj retained all canonical outcomes.
+
+![Gate D independent outcomes and paired shifted differences](figures/r2b-independent-outcomes.png)
+
+*Independent run, six original tasks and 12 physical states with two paired views each. Original SFT and GRPO plus four single-group alpha=0 rollbacks. All 144 planned episodes verified, zero incomplete or invalid cases. Intervals are descriptive 95% task-cluster bootstrap intervals.*
+
+The intervals use six task clusters and reach or include zero for each shifted rollback difference. Gate C's gain on one Object state did not yield a net shifted improvement in Gate D. Retain GRPO as the reference and record this as a failed replication of an aggregate gain on the chosen independent design. Hold R3/R4 pending a separate rationale. [Full locally verified outcomes](../../../outputs/research/R2B/r2b-independent-summary-20261130/validation.json)
