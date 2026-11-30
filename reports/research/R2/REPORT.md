@@ -62,15 +62,29 @@ run_id="r2a-full-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 | Gate | Status |
 | --- | --- |
 | A · CPU and frozen protocol | PASS. R2-A revalidated as FULL_PASS. All alpha=0 selection inputs checked against their sealed measurements. [Frozen selection and cases](../../../outputs/research/R2B/r2b-gate-b-local-20261130/manifest.json) |
-| B · Real simulator smoke | BLOCKED locally. The environment cannot import `robosuite`. 0 of 10 episodes. [Attempt](../../../outputs/research/R2B/r2b-gate-b-local-20261130/attempts/20261130T021809.900464Z.json) |
-| C · Diagnostic outcomes | NOT_STARTED. Gate B is required. 0 of 60 episodes. |
-| D · Independent outcomes | NOT_STARTED. An independent protocol is to be frozen after Gate C. |
+| B · Real simulator smoke | Server4 runner and separate offline validator both reported SMOKE_PASS for `r2b-smoke-20261130T023017Z-3579662`, covering all 10 planned episodes. All reached the 32-step smoke horizon. Local artifact transfer is pending. |
+| C · Diagnostic outcomes | DIAGNOSTIC_PASS on server4 and in local offline verification. All 60 planned episodes verified. [Full outcome summary](../../../outputs/research/R2B/r2b-diagnostic-summary-20261130/validation.json) |
+| D · Independent outcomes | Protocol frozen and CPU-tested. Simulator engineering check blocked locally. 0 of 144 episodes. |
 
 **Candidates at alpha=0.** DINOv2 block 2 norm2, SigLIP block 20 norm2, projector fc3, transformer layer 8 attention v_proj, layer 29 MLP down_proj, LM input embedding, LM output projection, and LM final norm as the low-response control. Selection uses within-region ranks for paired response, camera contrast, and response per unit of effective weight change. Unmodified SFT and GRPO are controls. No independent or held-out outcomes entered selection.
 
 R1 stores simulator state and camera evidence. R2-B regenerates the initial controller and physics state from the pinned BDDL and init files plus 15 settling steps, requiring exact agreement with R1 physical arrays and initial policy input. It compares regenerated controller state across the paired views. The evaluator queries fresh images after each chunk, uses native RLinf action preparation, and checks the task predicate after each action. An edit remains active throughout each episode. Gate B checks 32 steps on one Goal state and its two views, including repeated GRPO and alpha=1. Gate C uses one trial-0 state per original task, both views, a 520-step horizon, and the eight frozen candidates plus both controls.
 
-Canonical and shifted success rates, paired gained/lost, and a plot remain unmeasured. The diagnostic uses three states from three original tasks, treating camera views as paired within state. The full CPU suite recorded 159 passed, 1 skipped, and 15 subtests passed. [CPU regression evidence](../../../outputs/research/R2B/r2b-regression-final-20261130/pytest.log)
+| Policy | Canonical successes | Shifted successes | Shifted gained / lost vs GRPO |
+| --- | ---: | ---: | ---: |
+| SFT and GRPO, each | 2/3 | 0/3 | 0 / 0 |
+| DINOv2 B2 norm2 | 2/3 | 1/3 | 1 / 0 |
+| Transformer L8 attention v_proj | 2/3 | 1/3 | 1 / 0 |
+| Transformer L29 MLP down_proj | 2/3 | 1/3 | 1 / 0 |
+| Other five rollbacks, each | 2/3 | 0/3 | 0 / 0 |
+
+All canonical outcomes matched GRPO state by state. All three shifted gains occurred on the same Object state and camera. The denominator is one state per original task, with two paired views per state. Independent evaluation is still pending.
+
+![R2-B diagnostic outcomes by policy and camera](figures/r2b-diagnostic-outcomes.png)
+
+*Diagnostic set, three original tasks and three physical states, two views per state. Original SFT and GRPO plus eight single-group alpha=0 rollbacks. All 60 episodes verified, with zero incomplete or invalid cases.*
+
+The full CPU suite recorded 159 passed, 1 skipped, and 15 subtests passed. [CPU regression evidence](../../../outputs/research/R2B/r2b-regression-final-20261130/pytest.log)
 
 ### Run Gate B on server4
 
@@ -97,3 +111,52 @@ smoke_id="r2b-smoke-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ```
 
 After `SMOKE_PASS`, use a fresh run ID and add `--rollout-phase diagnostic --smoke-run "outputs/research/R2B/$smoke_id"`. Batch with `--max-units N` and resume using the same IDs/options plus `--resume "outputs/research/R2B/$run_id"`. Gate C refuses to start unless the matching Gate B artifacts pass validation.
+
+### Gate D · Independent validation
+
+**D0 PASS for the CPU protocol.** The diagnostic run was revalidated at 60/60. The frozen policies are SFT, GRPO, and four alpha=0 rollbacks from Gate C: DINOv2 block 2 norm2, transformer layer 8 v_proj, transformer layer 29 down_proj, and projector fc3 as the negative control. [Frozen protocol](../../../outputs/research/R2B/r2b-d2-local-20261130/manifest.json)
+
+| Subset | Tasks | Physical states | Views per state | Episodes |
+| --- | ---: | ---: | ---: | ---: |
+| Screened task families, new states and shifted cameras | 3 | 6 | 2 | 72 |
+| New original tasks and shifted cameras | 3 | 6 | 2 | 72 |
+| **Total** | **6** | **12** | **2** | **144** |
+
+Trials 3 and 4 are disjoint from R1/R2-A and Gate C. The shifted camera IDs come from the pinned heldout manifest and exclude R1 and pilot IDs. The new tasks are new to this screening sequence. Historical nominal or external exposure remains possible. Same-simulator state and camera geometry are measured and sealed before policy execution. Duplicate physical states or shifted geometry overlapping R1 block the run.
+
+**D1 PASS:** 162 tests passed, 1 skipped, and 15 subtests passed. [Test log](../../../outputs/research/R2B/r2b-d1-20261130/pytest.log) **D2 BLOCKED locally:** missing `robosuite`, zero episodes. **D3 NOT_STARTED.** The cap is 74,880 action steps, with at most 24 episodes per batch. Gate C used 22,775 actual steps and 2,858 policy queries. At equal workload per episode, Gate D projects 54,660 steps and about 6,859 queries. Measure Gate C wall time on its original server before Gate D. The wall-time estimate is 2.4× that measurement and must stay within four hours for this protocol.
+
+Run D2 in the same PLUS/CUDA environment and with the exports above. Sync the new code and config first. A fresh D2 ID will also be the ID for later D3 batches.
+
+```bash
+cd /nfs6/jhkim/repos/rlinf
+d=outputs/research/R2B/r2b-diagnostic-20261130T023745Z-3579662
+wall=$("$PY" -B - "$d" <<'PY'
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+
+attempts = sorted((Path(sys.argv[1]) / "attempts").glob("*.json"))
+for path in reversed(attempts):
+    data = json.loads(path.read_text())
+    if data.get("status") == "DIAGNOSTIC_PASS":
+        start = datetime.strptime(data["started_utc"], "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc)
+        seconds = path.stat().st_mtime - start.timestamp()
+        if seconds <= 0:
+            raise SystemExit("Use the original server attempt file to measure wall time")
+        print(seconds)
+        break
+else:
+    raise SystemExit("No passing Gate C attempt found")
+PY
+)
+run_id="r2b-independent-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+printf 'Run ID: %s · Gate C wall seconds: %s\n' "$run_id" "$wall"
+"$PY" -u -B -m scripts.research.cli.intervene --evaluation closed-loop \
+  --rollout-phase independent --diagnostic-run "$d" --engineering \
+  --gate-c-wall-seconds "$wall" --r1 "$r1" --r2a "$r2a" \
+  --r2a-summary "$summary" --run-id "$run_id"
+```
+
+D2 executes the first preregistered paired state under all six policies. Its expected result is `PARTIAL`, `engineering: PASS`, `episodes: 12`, `expected: 144`. After confirming that result, resume with the same arguments and ID, replacing `--engineering` with `--max-units 24 --resume "outputs/research/R2B/$run_id"`. Keep the original wall-time input or omit it on resume to reuse the frozen value. The offline validator uses `--evaluation closed-loop --r1 "$r1"` and the run directory. `HELDOUT_PASS` requires 144 verified episodes. Outcomes and task-cluster intervals remain unmeasured. R3/R4 decisions await independent results.

@@ -51,7 +51,7 @@ def rollout(env, predict, prepare, horizon):
         "query_inputs": inputs}
 
 
-def freeze(root, out, replay, r2a, summary, phase):
+def freeze(root, out, replay, r2a, summary, phase, args=None):
     validate_run(root, replay)
     r0_run = root / "outputs/research/R0" / read_json(replay / "provenance.json")["r0_3"]
     prior = prior_evidence(root, r0_run)
@@ -74,8 +74,19 @@ def freeze(root, out, replay, r2a, summary, phase):
         "schema": 1, "phase": phase, "design": "R1-aligned diagnostic closed-loop evaluation",
         "selection": selection, "config": config, "config_sha256": sha(config_path),
         "r1": replay.name, "r1_status_sha256": sha(replay / "status.json"),
-        "cases": cases(dataset, candidates, phase, config),
+        "cases": cases(dataset, candidates, phase, config) if phase != "independent" else {},
     }
+    if phase == "independent":
+        from scripts.research.experiments.independent import protocol
+
+        config_path = args.config or (root / "configs/research/r2b_independent.json")
+        runtime = args.gate_c_wall_seconds
+        if runtime is None and (out / "manifest.json").exists():
+            runtime = read_json(out / "manifest.json")["independent"]["budget"]["gate_c_wall_seconds"]
+        plan = protocol(root, replay, args.diagnostic_run.resolve(), selection, read_json(config_path), runtime)
+        manifest.update(independent=plan, design="R1-aligned independent closed-loop evaluation",
+                        config_sha256=sha(config_path))
+        manifest["selection"] = dict(selection, candidates=plan["candidates"])
     if (out / "manifest.json").exists():
         if read_json(out / "manifest.json") != manifest:
             raise ValueError("Resume changes the frozen closed-loop plan")
@@ -91,6 +102,9 @@ def freeze(root, out, replay, r2a, summary, phase):
 def episode_results(path, replay, manifest):
     records, controller_by_state = {}, {}
     captures = read_json(replay / "captures.json")["policies"]
+    independent = manifest["phase"] == "independent"
+    if independent:
+        starts = read_json(path / "initializations.json")
     for directory in sorted((path / "episodes").iterdir()):
         key = directory.name
         case = manifest["cases"].get(key)
@@ -114,6 +128,8 @@ def episode_results(path, replay, manifest):
                 or aligned["model_sha256"] != obs["model_sha256"]
                 or aligned["predicate"] != "ControlEnv.check_success"):
             raise ValueError("Episode initial state differs from R1")
+        if independent and aligned != starts[obs["observation_id"]]["alignment"]:
+            raise ValueError("Independent episode did not regenerate the sealed start")
         signature = aligned["controller_sha256"]
         if controller_by_state.setdefault(obs["state_id"], signature) != signature:
             raise ValueError("Controller initialization differs across a paired state")
@@ -135,7 +151,7 @@ def episode_results(path, replay, manifest):
         if first != [hashes[k]["sha256"] for k in ("main_image_policy", "proprio_policy")]:
             raise ValueError("First policy query does not use the verified observation")
         condition = case["condition"]
-        if condition["group"] is None or condition["alpha"] == 1:
+        if not independent and (condition["group"] is None or condition["alpha"] == 1):
             reference = captures[policy][obs["observation_id"]]["unhooked_hashes"]
             if any(array_hash(arrays[key][0]) != reference[r] for key, r in (
                 ("decoded", "actions"), ("tokens", "action_tokens"),
@@ -166,19 +182,40 @@ def episode_results(path, replay, manifest):
                     grpo["data"]["arrays"] != check["data"]["arrays"]
                 ):
                     raise ValueError(f"Repeated GRPO or alpha=1 diverged: {view}/{label}")
-    return {"status": ("SMOKE_PASS" if manifest["phase"] == "smoke" else "DIAGNOSTIC_PASS")
-                      if complete else "PARTIAL",
-            "episodes": len(records), "expected": len(manifest["cases"]),
+    status = {"smoke": "SMOKE_PASS", "diagnostic": "DIAGNOSTIC_PASS", "independent": "HELDOUT_PASS"}[
+        manifest["phase"]] if complete else "PARTIAL"
+    if independent:
+        from scripts.research.experiments.independent import engineering_ids
+
+        return {"status": status, "episodes": len(records), "expected": len(manifest["cases"]),
+                "engineering": "PASS" if engineering_ids(manifest["cases"]) <= records.keys() else "PARTIAL",
+                "uncertainty": "Descriptive task-cluster bootstrap; states and both views stay together",
+                "outcomes": outcomes(records.values())}
+    return {"status": status, "episodes": len(records), "expected": len(manifest["cases"]),
             "uncertainty": "descriptive only; cameras paired within states; one state per original task",
             "outcomes": outcomes(records.values())}
 
 
 def validate_closed_loop(path, replay):
     manifest = read_json(path / "manifest.json")
-    if (manifest["schema"] != 1 or manifest["phase"] not in {"smoke", "diagnostic"}
+    if (manifest["schema"] != 1 or manifest["phase"] not in {"smoke", "diagnostic", "independent"}
             or read_json(path / "manifest-seal.json")["sha256"] != sha(path / "manifest.json")
             or manifest["r1_status_sha256"] != sha(replay / "status.json")):
         raise ValueError("Closed-loop manifest does not match R1")
+    if manifest["phase"] == "independent":
+        from scripts.research.experiments.independent import verify_initializations
+
+        plan = manifest["independent"]
+        if (plan["r1_dataset_sha256"] != sha(replay / "dataset.json")
+                or plan["r1_sha256"] != manifest["r1_status_sha256"]
+                or plan["candidates"] != manifest["selection"]["candidates"]
+                or plan["checkpoints"] != manifest["selection"]["checkpoints"]):
+            raise ValueError("Independent protocol provenance mismatch")
+        if not (path / "initializations-seal.json").is_file() and not any((path / "episodes").iterdir()):
+            return {"status": "PARTIAL", "episodes": 0, "expected": plan["budget"]["episodes"],
+                    "engineering": "NOT_STARTED", "outcomes": {}}
+        manifest["cases"] = verify_initializations(path, plan)
+        return episode_results(path, replay, manifest)
     if cases(read_json(replay / "dataset.json"), manifest["selection"]["candidates"],
              manifest["phase"], manifest["config"]) != manifest["cases"]:
         raise ValueError("Case inventory differs from the frozen protocol")
@@ -188,10 +225,11 @@ def validate_closed_loop(path, replay):
 def execute(root, out, args):
     replay = args.r1.resolve()
     manifest, dataset, prior, groups, _ = freeze(root, out, replay, args.r2a.resolve(),
-                                                args.r2a_summary.resolve(), args.rollout_phase)
+                                                args.r2a_summary.resolve(), args.rollout_phase, args)
     if args.preflight:
-        return {"status": "PARTIAL", "gate": "A", "candidate_count": len(manifest["selection"]["candidates"]),
-                "expected_episodes": len(manifest["cases"]), "episodes": 0}
+        return {"status": "PARTIAL", "gate": "D0" if args.rollout_phase == "independent" else "A",
+                "candidate_count": len(manifest["selection"]["candidates"]),
+                "expected_episodes": manifest.get("independent", {}).get("budget", {}).get("episodes", len(manifest["cases"])), "episodes": 0}
     if args.rollout_phase == "diagnostic":
         if not args.smoke_run:
             raise AuditBlocked("A passing Gate B run is required before diagnostic episodes")
@@ -210,6 +248,35 @@ def execute(root, out, args):
 
     revision(root / "upstream/RLinf", UPSTREAM_PIN)
     revision(root / "upstream/LIBERO-plus", PLUS_COMMIT)
+    if args.rollout_phase == "independent":
+        from scripts.research.experiments.independent import engineering_ids, prepare
+
+        plan = manifest["independent"]
+        if not args.engineering and plan["budget"]["projected_wall_seconds"] is None:
+            raise AuditBlocked("Freeze the measured Gate C wall time before the engineering run")
+        if not args.engineering and (args.max_units is None or args.max_units > plan["config"]["max_batch_episodes"]):
+            raise AuditBlocked("Independent batches require --max-units within the frozen budget")
+        if args.engineering and args.max_units is not None and args.max_units < 12:
+            raise ValueError("The engineering check requires all twelve paired conditions")
+        with TemporaryDirectory(prefix="rlinf-r2b-independent-") as staging:
+            stage = Path(staging)
+            opening = environment_factory(root, args.assets, stage, out / "initializations", dataset)
+            try:
+                manifest["cases"] = prepare(out, plan, opening, replay, dataset)
+            except (ValueError, OSError) as error:
+                raise AuditBlocked(f"Independent simulator starts could not be sealed: {error}") from error
+            current = episode_results(out, replay, manifest)
+            engineer = engineering_ids(manifest["cases"])
+            if not args.engineering and current["engineering"] != "PASS":
+                raise AuditBlocked("Run the sealed engineering check before independent batches")
+            pending = [(key, case) for key, case in manifest["cases"].items()
+                       if (not args.engineering or key in engineer) and not (out / "episodes" / key).exists()]
+            if not pending:
+                return current
+            if not torch.cuda.is_available():
+                raise AuditBlocked("CUDA unavailable for independent closed-loop inference")
+            return run_episodes(root, out, args, replay, manifest, prior, groups, pending, opening, torch)
+
     pending = [(key, case) for key, case in manifest["cases"].items() if not (out / "episodes" / key).exists()]
     episode_results(out, replay, manifest)
     if not pending:
@@ -254,6 +321,7 @@ def run_episodes(root, out, args, replay, manifest, prior, groups, pending, open
         paths[role] = path
         indices[role] = indexed_tensors(path, reference["shards"])
     baselines = read_json(replay / "captures.json")["policies"]
+    independent = manifest["phase"] == "independent"
     pending = sorted(pending, key=lambda entry: entry[1]["condition"]["policy"] != "sft")
     for role in ("sft", "grpo"):
         queued = [item for item in pending[:args.max_units] if item[1]["condition"]["policy"] == role]
@@ -262,6 +330,19 @@ def run_episodes(root, out, args, replay, manifest, prior, groups, pending, open
         adapter = RLinfOFTAdapter.load(root / "upstream/RLinf",
                                       baseline_config(protocols[role], cfg[role], paths[role]))
         parameters = live_parameters(adapter.model, runtime[role])
+        if independent:
+            from scripts.research.capture.activations import collect_observation
+
+            obs_id = sorted(baselines[role])[0]
+            record = read_json(replay / "dataset.json")["observations"][obs_id]
+            sample = load_arrays(replay, record["data"])
+            arrays, checked = collect_observation(adapter, sample["main_image_policy"], sample["proprio_policy"],
+                                                 record["language"], obs_id, prior[4][role])
+            baseline = baselines[role][obs_id]
+            if (checked["unhooked_hashes"] != baseline["unhooked_hashes"]
+                    or any(array_hash(value) != baseline["data"]["arrays"][key]["sha256"]
+                           for key, value in arrays.items())):
+                raise ValueError(f"{role} failed sealed R1 inference regression")
         try:
             for key, case in queued:
                 condition = case["condition"]
@@ -294,11 +375,15 @@ def run_episodes(root, out, args, replay, manifest, prior, groups, pending, open
                         or hooks != {name: (tuple(module._forward_hooks), tuple(module._forward_pre_hooks))
                                      for name, module in adapter.model.named_modules()}):
                     raise ValueError("Unexpected model buffer or hook mutation")
-                if group is None or alpha == 1:
+                if not independent and (group is None or alpha == 1):
                     reference = baselines[role][obs["observation_id"]]["unhooked_hashes"]
                     if (array_hash(trajectory["decoded"][0]) != reference["actions"]
                             or array_hash(trajectory["tokens"][0]) != reference["action_tokens"]):
                         raise ValueError("Initial native inference differs from R1")
+                if independent:
+                    reference = read_json(out / "initializations.json")[obs["observation_id"]]["alignment"]
+                    if alignment != reference:
+                        raise ValueError("Independent episode start differs from the sealed initialization")
                 with TemporaryDirectory(prefix="episode-", dir=out) as tmp:
                     directory = Path(tmp) / key
                     directory.mkdir()

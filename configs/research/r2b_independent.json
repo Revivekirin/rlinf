@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "trials": [3, 4],
+  "horizon": 520,
+  "policy_seed": 3101,
+  "simulator_seed": 0,
+  "settling_steps": 15,
+  "max_episodes": 144,
+  "max_steps": 74880,
+  "max_projected_wall_seconds": 14400,
+  "max_batch_episodes": 24,
+  "new_tasks": [
+    ["libero_goal", 1, "put_the_bowl_on_the_stove"],
+    ["libero_object", 1, "pick_up_the_cream_cheese_and_place_it_in_the_basket"],
+    ["libero_spatial", 2, "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate"]
+  ]
+}

@@ -23,15 +23,26 @@ def main():
     parser.add_argument("--max-units", type=int)
     parser.add_argument("--resume", type=Path, help="Existing run directory with immutable completed units")
     parser.add_argument("--evaluation", choices=("open-loop", "closed-loop"), default="open-loop")
-    parser.add_argument("--rollout-phase", choices=("smoke", "diagnostic"), default="smoke")
+    parser.add_argument("--rollout-phase", choices=("smoke", "diagnostic", "independent"), default="smoke")
     parser.add_argument("--r2a", type=Path, help="Sealed full R2-A run")
     parser.add_argument("--r2a-summary", type=Path, help="R2-A summary directory with validation.json")
     parser.add_argument("--smoke-run", type=Path, help="Passing Gate B run required for diagnostics")
     parser.add_argument("--assets", type=Path, help="Installed PLUS assets override")
+    parser.add_argument("--diagnostic-run", type=Path, help="Verified Gate C run for independent evaluation")
+    parser.add_argument("--config", type=Path, help="Independent case and compute budget configuration")
+    parser.add_argument("--engineering", action="store_true", help="Run only the first preregistered paired state")
+    parser.add_argument("--gate-c-wall-seconds", type=float, help="Measured Gate C wall time for independent projection")
     args = parser.parse_args()
     closed = args.evaluation == "closed-loop"
     if closed and (args.r2a is None or args.r2a_summary is None):
         parser.error("--evaluation closed-loop requires --r2a and --r2a-summary")
+    independent = closed and args.rollout_phase == "independent"
+    if independent and not args.diagnostic_run:
+        parser.error("--rollout-phase independent requires --diagnostic-run")
+    if not independent and any((args.diagnostic_run, args.config, args.engineering, args.gate_c_wall_seconds is not None)):
+        parser.error("Independent evaluation options require --rollout-phase independent")
+    if args.gate_c_wall_seconds is not None and not 0 < args.gate_c_wall_seconds < float("inf"):
+        parser.error("--gate-c-wall-seconds must be positive and finite")
     stage = "R2B" if closed else "R2A"
     if args.max_units is not None and args.max_units <= 0:
         parser.error("--max-units must be positive")

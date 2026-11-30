@@ -62,7 +62,7 @@ def environment_factory(root, assets, staging, replay, dataset):
         raise ValueError("Simulator versions differ from the sealed R1 environment")
 
     @contextmanager
-    def open_case(case):
+    def open_case(case, *, preparing=False):
         obs = case["observation"]
         source = obs["source"]
         bddl, initial = plus / source["bddl"], plus / source["init"]
@@ -74,15 +74,19 @@ def environment_factory(root, assets, staging, replay, dataset):
         options = dict(camera_heights=256, camera_widths=256, hard_reset=False)
         config = suite.load_controller_config(default_controller="OSC_POSE")
         config = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in config.items()}
-        if config != obs["controller"]["config"] or obs["controller"]["frequency_hz"] != 20:
+        task_info = problem_info(str(bddl))
+        language = task_info["language_instruction"]
+        controller_spec = {"name": "OSC_POSE", "config": config, "frequency_hz": 20,
+                           "ordering": ["dx", "dy", "dz", "dax", "day", "daz", "gripper"]}
+        if config.get("control_delta") is not True or (not preparing and controller_spec != obs["controller"]):
             raise ValueError("R1 controller configuration changed")
-        if problem_info(str(bddl))["language_instruction"] != obs["language"]:
+        if not preparing and language != obs["language"]:
             raise ValueError("R1 task instruction changed")
         settings = None
         if obs["variant"]:
             with closing(create(bddl_file_name=str(bddl.with_name(obs["variant"]["name"] + ".bddl")),
                                 **options)) as geometry:
-                if geometry.language_instruction != obs["language"] or geometry.problem_name != problem_info(str(bddl))["problem_name"]:
+                if geometry.language_instruction != language or geometry.problem_name != task_info["problem_name"]:
                     raise ValueError("Shifted camera changes the task predicate")
                 _, settings = camera_config(geometry.sim)
         random.seed(seed)
@@ -93,36 +97,50 @@ def environment_factory(root, assets, staging, replay, dataset):
             env.reset()
             # Pinned source/digest checked above, matching R1 loader.
             init_state = np.asarray(torch.load(initial, map_location="cpu", weights_only=False)[obs["trial"]])
-            if array_hash(init_state) != source["selected_init_sha256"]:
+            init_hash = array_hash(init_state)
+            if not preparing and init_hash != source["selected_init_sha256"]:
                 raise ValueError("R1 initial state changed")
             env.set_init_state(init_state)
             for _ in range(source["settling_steps"]):
                 env.step(np.zeros(7))
             env.sim.forward()
-            archived = load_arrays(replay, obs["data"])
-            expected = {k: v for k, v in archived.items() if k.startswith("state_")}
-            require_same_state(expected, snapshot(env), obs["state_id"], obs["camera_id"], "regeneration")
+            expected = snapshot(env)
+            if not preparing:
+                archived = load_arrays(replay, obs["data"])
+                require_same_state({k: v for k, v in archived.items() if k.startswith("state_")},
+                                   expected, obs["state_id"], obs["camera_id"], "regeneration")
             controller = env.robots[0].controller
             frozen_controller = controller_state(controller)
             update_camera(env.sim, index, settings if settings is not None else canonical, mj_camlight)
             env._update_observables(force=True)
             lib = LiberoReplay(env, env.env._get_observations(), image, quat_axis)
             require_same_state(expected, snapshot(env), obs["state_id"], obs["camera_id"], "camera rendering")
-            if (model_fingerprint(env.sim, index) != obs["model_sha256"]
-                    or controller_state(controller) != frozen_controller
-                    or not np.array_equal(env.sim.data.get_camera_xpos("agentview"), obs["camera"]["position_m"])
-                    or not np.array_equal(env.sim.data.get_camera_xmat("agentview"), obs["camera"]["rotation_world_from_camera"])
-                    or float(env.sim.model.cam_fovy[index]) != obs["camera"]["fovy_deg"]):
+            model_hash = model_fingerprint(env.sim, index)
+            fovy = float(env.sim.model.cam_fovy[index])
+            camera = {"position_m": env.sim.data.get_camera_xpos("agentview").tolist(),
+                      "rotation_world_from_camera": env.sim.data.get_camera_xmat("agentview").reshape(3, 3).tolist(),
+                      "fovy_deg": fovy, "focal_px": float(128 / np.tan(np.radians(fovy) / 2)),
+                      "principal_point_px": [128, 128],
+                      "calibration_convention": "MuJoCo camera axes; centered square sensor"}
+            if (controller_state(controller) != frozen_controller
+                    or not preparing and (model_hash != obs["model_sha256"] or camera != obs["camera"])):
                 raise ValueError("R1 model, controller or camera calibration mismatch")
             rgb, proprio = lib.observation()
-            if not np.array_equal(rgb, archived["main_image_policy"]) or not np.array_equal(proprio, archived["proprio_policy"]):
-                raise ValueError("Regenerated initial policy input differs from R1")
-            yield lib, {
+            if not preparing and (not np.array_equal(rgb, archived["main_image_policy"])
+                                  or not np.array_equal(proprio, archived["proprio_policy"])):
+                raise ValueError("Regenerated initial policy input differs from sealed observation")
+            alignment = {
                 "state_sha256": {key: array_hash(value) for key, value in expected.items()},
                 "controller_sha256": hashlib.sha256(
                     json.dumps(frozen_controller, sort_keys=True).encode()
                 ).hexdigest(),
                 "rgb_sha256": array_hash(rgb), "predicate": "ControlEnv.check_success",
-                "model_sha256": obs["model_sha256"], "simulator": dataset["simulator"],
+                "model_sha256": model_hash, "simulator": dataset["simulator"],
             }
+            if preparing:
+                measured = dict(obs, language=language, controller=controller_spec, camera=camera,
+                                source=dict(source, selected_init_sha256=init_hash), model_sha256=model_hash)
+                yield lib, alignment, measured, dict(expected, main_image_policy=rgb, proprio_policy=proprio)
+            else:
+                yield lib, alignment
     return open_case
