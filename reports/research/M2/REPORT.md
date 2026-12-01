@@ -44,7 +44,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot does not reserve memory or establish that a differentiable 7B forward/backward will fit. No M2 GPU execution was started.
 
-**Gate B implementation checks — local only.** AST parsing and `git diff --check` passed for the new code. The local Python lacks NumPy/PyTorch: the nine selected M2 CPU fixtures gave **2 passed, 0 failed, 7 skipped**. The two new synthetic-probe checkpoint/comparison fixtures are among the skips and must run in the server PyTorch environment before any real-model probe. The gate remains **BLOCKED** until those CPU tests and one bounded real-model run pass.
+**Gate B implementation checks.** The first new code revision `f91dc05` passed **9/9 CPU fixtures, 0 failures/skips** in the server PyTorch environment (user-provided output). Post-test review identified an inference-mode tensor used as a differentiable CE target; a follow-up change clones it into a regular tensor and adds a focused CPU backward fixture. That follow-up fixture is not yet server-tested. Locally, AST parsing and `git diff --check` passed; the local Python lacks NumPy/PyTorch, so runtime fixtures skip. The real-model gate remains **BLOCKED** until the follow-up CPU test and one bounded real-model run pass.
 
 ## Next-stage readiness audit
 
@@ -66,7 +66,7 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-The tar-cleanup push, GRPO checkpoint preflight and GPU capacity snapshot are complete. The bounded FTM Gate B probe is implemented locally but not yet server-validated. After this code is transferred, run CPU fixtures with CUDA disabled. Do not start the real-model probe while the unrelated HalfCheetah GPU job shares the A5000:
+The tar-cleanup push, GRPO checkpoint preflight and GPU capacity snapshot are complete. The first bounded FTM Gate B probe revision passed nine server CPU fixtures. After the inference-target fix is transferred, rerun the expanded suite with CUDA disabled. Do not start the real-model probe while the unrelated HalfCheetah GPU job shares the A5000:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf

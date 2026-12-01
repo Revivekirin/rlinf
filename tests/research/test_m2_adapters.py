@@ -28,7 +28,7 @@ if torch is not None:
     from scripts.research.models.ftm import FeatureTokenModulation
     from scripts.research.models.ftm_checkpoint import (load_adapter, load_fla_adapter,
                                                         save_adapter, save_fla_adapter)
-    from scripts.research.models.ftm_integration import _same_prediction
+    from scripts.research.models.ftm_integration import _same_prediction, _training_targets
 
 
 def digest(path):
@@ -68,6 +68,18 @@ class FTMIntegrationContractsTest(unittest.TestCase):
         changed = (torch.zeros(1, 8, 7),
                    {"forward_inputs": {"action_tokens": torch.full((1, 8, 7), 31745)}})
         self.assertFalse(_same_prediction(prediction, changed))
+
+    def test_inference_tokens_become_regular_ce_targets(self):
+        with torch.inference_mode():
+            tokens = torch.full((1, 8, 7), 31744, dtype=torch.long)
+        target = _training_targets(tokens, torch.device('cpu'))
+        self.assertFalse(target.is_inference())
+        logits = torch.zeros(1, 56, 256, requires_grad=True)
+        valid = torch.zeros(1, 56, dtype=torch.bool)
+        valid[:, :7] = True
+        from scripts.research.metrics.supervised_action import masked_action_cross_entropy
+        masked_action_cross_entropy(logits, target, valid).backward()
+        self.assertIsNotNone(logits.grad)
 
 
 class M2ManifestTests(unittest.TestCase):

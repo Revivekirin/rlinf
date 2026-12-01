@@ -30,6 +30,11 @@ def _same_prediction(left, right):
                             right[1]["forward_inputs"]["action_tokens"]))
 
 
+def _training_targets(inference_tokens, device):
+    """Leave inference mode before using decoded tokens in differentiable CE."""
+    return inference_tokens.reshape(1, 56).to(device=device, dtype=torch.long).clone()
+
+
 def probe_ftm(policy, config, checkpoint, stats, out):
     """Measure all Gate B contracts on one synthetic input, without an optimizer step."""
     model = policy.model
@@ -90,7 +95,7 @@ def probe_ftm(policy, config, checkpoint, stats, out):
         outputs = model.default_forward(**inputs, output_hidden_states=False,
                                         compute_logprobs=False, compute_values=False)
         logits = action_logits(outputs, prompt_length=inputs["input_ids"].shape[1])
-        target = tokens.reshape(1, 56).to(device=logits.device, dtype=torch.long)
+        target = _training_targets(tokens, logits.device)
         valid = torch.zeros_like(target, dtype=torch.bool)
         valid[:, :7] = True
         loss = masked_action_cross_entropy(logits, target, valid)
