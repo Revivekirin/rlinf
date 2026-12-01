@@ -26,8 +26,8 @@ class AttachedFTM:
     """Own the trainable module and its one output-replacement hook."""
 
     def __init__(self, model, module=None, *, freeze_base=True):
-        if hasattr(model, "ftm"):
-            raise ValueError("Policy already has an FTM module")
+        if hasattr(model, "ftm") or hasattr(model, "fla"):
+            raise ValueError("Policy already has an adapter module")
         if not getattr(model.config, "use_fused_vision_backbone", False):
             raise ValueError("FTM requires the pinned fused vision backbone")
         if model.vision_backbone.get_num_patches() != PATCHES or model.vision_backbone.get_num_images_in_input() != 1:

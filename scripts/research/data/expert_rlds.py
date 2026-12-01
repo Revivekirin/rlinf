@@ -178,3 +178,119 @@ def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path):
         seen.add(episode_id)
     if seen != selected:
         raise ValueError(f"Missing selected source episodes: {sorted(selected - seen)}")
+
+
+def audit_one_shot_manifest(path, *, stats_sha256):
+    """Reject unverifiable one-shot camera supervision and split leakage."""
+    import numpy as np
+
+    path = Path(path).resolve()
+    manifest = json.loads(path.read_text())
+    if (manifest.get("schema") != 1 or manifest.get("protocol") != "one_shot_camera"
+            or manifest.get("status") != "VERIFIED"
+            or not isinstance(manifest.get("dataset_revision"), str)
+            or not manifest.get("dataset_revision")
+            or not isinstance(manifest.get("source_checkpoint"), dict)
+            or not all(manifest["source_checkpoint"].get(key) for key in ("repo_id", "revision"))
+            or manifest.get("action_stats_sha256") != stats_sha256
+            or manifest.get("alignment") != "pre_action"):
+        raise ValueError("One-shot source, action statistics or timing contract is unverified")
+    evidence = manifest.get("evidence")
+    if not isinstance(evidence, list) or not evidence:
+        raise ValueError("One-shot trajectory needs source-bound alignment evidence")
+    claims = set()
+    for item in evidence:
+        if not isinstance(item, dict) or not item.get("path"):
+            raise ValueError("One-shot evidence path is missing")
+        evidence_path = Path(item["path"])
+        if not evidence_path.is_file() or file_sha256(evidence_path) != item.get("sha256") or not item.get("explanation"):
+            raise ValueError("One-shot evidence file missing or changed")
+        claims.add(item.get("claim"))
+    if not {"expert_identity", "pre_action_alignment", "camera_render_alignment"} <= claims:
+        raise ValueError("One-shot expert and camera alignment are not evidenced")
+    episodes = manifest.get("episodes")
+    if not isinstance(episodes, list) or not episodes:
+        raise ValueError("One-shot manifest has no expert trajectories")
+    ids, groups, states = set(), set(), {"train": set(), "validation": set(), "test": set()}
+    cameras = {key: set() for key in states}
+    geometries = {key: set() for key in states}
+    trajectories = {key: set() for key in states}
+    for row in episodes:
+        required = ("episode_id", "demo_id", "original_task", "suite", "language", "camera_id",
+                    "camera_geometry", "physical_state_ids", "partition", "file", "sha256", "length")
+        if any(not row.get(key) for key in required) or row["partition"] not in states:
+            raise ValueError("Incomplete one-shot trajectory identity or partition")
+        if any(not isinstance(row[key], str) for key in ("episode_id", "demo_id", "original_task",
+                                                      "suite", "language", "camera_id")):
+            raise ValueError("One-shot identities and language must be strings")
+        if row["episode_id"] in ids:
+            raise ValueError("Conflicting one-shot episode identity")
+        ids.add(row["episode_id"])
+        if not isinstance(row["camera_geometry"], dict) or not {"position_m", "rotation_world_from_camera", "fovy_deg"} <= row["camera_geometry"].keys():
+            raise ValueError("Missing calibrated camera geometry")
+        physical = row["physical_state_ids"]
+        if (not isinstance(physical, list) or any(not isinstance(value, str) or not value for value in physical)
+                or len(physical) != row["length"]
+                or len(set(physical)) != len(physical)):
+            raise ValueError("Every pre-action step needs a unique physical-state ID")
+        key = (row["original_task"], row["camera_id"])
+        if row["partition"] == "train":
+            if key in groups:
+                raise ValueError("One-shot training permits one demonstration per task/camera")
+            groups.add(key)
+        data_path = Path(row["file"])
+        if not data_path.is_absolute():
+            data_path = path.parent / data_path
+        if not data_path.is_file() or file_sha256(data_path) != row["sha256"]:
+            raise ValueError("One-shot trajectory bytes missing or changed")
+        with np.load(data_path, allow_pickle=False) as data:
+            if set(data.files) != {"rgb", "actions", "state"}:
+                raise ValueError("Expected RGB, raw expert actions, and native processor state")
+            if (data["rgb"].shape != (row["length"], 256, 256, 3) or data["rgb"].dtype != np.uint8
+                    or data["actions"].shape != (row["length"], ACTION_DIM)
+                    or data["state"].shape != (row["length"], 8)
+                    or not np.isfinite(data["actions"]).all() or not np.isfinite(data["state"]).all()):
+                raise ValueError("One-shot image, action or processor-state arrays differ from native contract")
+        partition = row["partition"]
+        states[partition].update(physical)
+        trajectories[partition].add(row["demo_id"])
+        cameras[partition].add(row["camera_id"])
+        geometries[partition].add(json.dumps(row["camera_geometry"], sort_keys=True))
+    for left, right in (("train", "validation"), ("train", "test"), ("validation", "test")):
+        if states[left] & states[right] or trajectories[left] & trajectories[right]:
+            raise ValueError("One-shot physical state or trajectory leaks across partitions")
+    if not states["train"] or not states["test"]:
+        raise ValueError("One-shot protocol needs train and test physical states")
+    if manifest.get("evaluation_camera_protocol") == "unseen_camera" and (
+        cameras["train"] & cameras["test"] or geometries["train"] & geometries["test"]
+    ):
+        raise ValueError("Unseen-camera test shares adaptation camera identity or geometry")
+    if manifest.get("evaluation_camera_protocol") not in {"seen_camera", "unseen_camera"}:
+        raise ValueError("Camera evaluation protocol must be explicit")
+    return manifest
+
+
+def iter_one_shot_samples(path, stats, *, partition="train"):
+    """Yield native eight-step labels from a separately verified one-shot manifest."""
+    import numpy as np
+    manifest = audit_one_shot_manifest(path, stats_sha256=sha_stats(stats))
+    for row in manifest["episodes"]:
+        if row["partition"] != partition:
+            continue
+        data_path = Path(row["file"])
+        if not data_path.is_absolute():
+            data_path = Path(path).resolve().parent / data_path
+        with np.load(data_path, allow_pickle=False) as data:
+            rgb, actions, state = (data[key].copy() for key in ("rgb", "actions", "state"))
+        for index in range(row["length"]):
+            chunk, valid = chunk_labels(actions, index)
+            yield {"rgb": rgb[index], "state": state[index], "language": row["language"],
+                   "token_ids": [token for action in chunk for token in encode_action(action, stats)],
+                   "valid_positions": valid, "episode_id": row["episode_id"], "demo_id": row["demo_id"],
+                   "timestep": index, "original_task": row["original_task"], "camera": row["camera_id"],
+                   "physical_state_id": row["physical_state_ids"][index]}
+
+
+def sha_stats(stats):
+    """Stable hash of the checkpoint's native action statistics."""
+    return hashlib.sha256(json.dumps(stats, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

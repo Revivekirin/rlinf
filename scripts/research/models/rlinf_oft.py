@@ -73,6 +73,23 @@ class RLinfOFTAdapter:
                 top_k=top_k, top_p=1.0, calculate_logprobs=False, calculate_values=False,
             )
 
+    def attach_adapter(self, directory, *, expected_checkpoint):
+        """Return a scoped FTM/FLA attachment for native inference or training."""
+        import json
+        from scripts.research.models.ftm import AttachedFTM
+        from scripts.research.models.fla import AttachedFLA
+        from scripts.research.models.ftm_checkpoint import load_adapter, load_fla_adapter
+
+        metadata = json.loads((Path(directory) / "metadata.json").read_text())
+        kind = metadata.get("adapter", "ftm" if metadata.get("schema") == 1 else None)
+        if kind == "ftm":
+            module, _ = load_adapter(directory, expected_checkpoint=expected_checkpoint)
+            return AttachedFTM(self.model, module=module)
+        if kind == "fla":
+            module, _ = load_fla_adapter(directory, self.model, expected_checkpoint=expected_checkpoint)
+            return AttachedFLA(self.model, module=module, targets=module.targets)
+        raise ValueError("Unknown adapter checkpoint type")
+
     def smoke(self, config: dict) -> dict:
         import torch
 

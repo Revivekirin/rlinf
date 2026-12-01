@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "status": "PREREGISTERED_NOT_RUN",
+  "source_data": "pinned nominal Goal/Spatial/LIBERO-10 RLDS after pre-action timing verification",
+  "one_shot_data": "one verified expert trajectory per original task and adaptation camera",
+  "evaluation": "new exposure-audited sealed LIBERO-PLUS Camera and matched nominal cases",
+  "schedule": {
+    "optimizer": "AdamW",
+    "learning_rate": 0.0001,
+    "weight_decay": 0,
+    "batch_size": 1,
+    "gradient_accumulation": 1,
+    "max_updates": 1000,
+    "seed": 3101,
+    "fla_rank": 16,
+    "fla_targets": "vision_backbone.fused_featurizer.blocks.{0..26}.mlp.{fc1,fc2}"
+  },
+  "arms": {
+    "B0": {"role": "sft", "adapter": null, "protocol": null},
+    "B1": {"role": "grpo", "adapter": null, "protocol": null},
+    "B2": {"role": "sft", "adapter": "ftm", "protocol": "source_only"},
+    "B3": {"role": "grpo", "adapter": "ftm", "protocol": "source_only"},
+    "B4": {"role": "sft", "adapter": "ftm", "protocol": "one_shot_camera"},
+    "B5": {"role": "grpo", "adapter": "ftm", "protocol": "one_shot_camera"},
+    "B6": {"role": "sft", "adapter": "fla", "protocol": "source_only"},
+    "B7": {"role": "grpo", "adapter": "fla", "protocol": "source_only"},
+    "B8": {"role": "sft", "adapter": "fla", "protocol": "one_shot_camera"},
+    "B9": {"role": "grpo", "adapter": "fla", "protocol": "one_shot_camera"}
+  }
+}

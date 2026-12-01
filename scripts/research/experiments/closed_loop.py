@@ -51,6 +51,111 @@ def rollout(env, predict, prepare, horizon):
         "query_inputs": inputs}
 
 
+def rollout_with_adapter(env, policy, language, horizon, *, adapter_directory=None, checkpoint=None):
+    """Run native decoding and action preparation with a scoped M2 adapter."""
+    import torch
+    from rlinf.envs.action_utils import prepare_actions_for_libero
+    from scripts.research.capture.equivalence import to_array
+
+    if adapter_directory is not None and checkpoint is None:
+        raise ValueError("Adapter evaluation requires source checkpoint provenance")
+    context = (policy.attach_adapter(adapter_directory, expected_checkpoint=checkpoint)
+               if adapter_directory is not None else nullcontext())
+
+    def predict(rgb, proprio):
+        actions, result = policy.predict({
+            "main_images": torch.from_numpy(rgb.copy()).unsqueeze(0),
+            "states": torch.from_numpy(proprio.copy()).unsqueeze(0),
+            "task_descriptions": [language],
+        })
+        return to_array(actions)[0], to_array(result["forward_inputs"]["action_tokens"])[0]
+
+    with context:
+        return rollout(env, predict,
+                       lambda action: prepare_actions_for_libero(action[None], "openvla_oft")[0],
+                       horizon)
+
+
+def run_m2_adapter_episodes(out, manifest, open_case, policy, *, max_units):
+    """Resume an immutable M2 batch using the existing R2 simulator and rollout path."""
+    import torch
+    from scripts.research.capture.equivalence import to_array
+
+    out = Path(out)
+    if out.parent.name != "M2" or max_units <= 0:
+        raise ValueError("M2 results require outputs/research/M2/<run_id> and a positive batch")
+    cases = manifest.get("cases")
+    if (manifest.get("schema") != 1 or not isinstance(cases, dict) or not cases
+            or any(hash_object(case) != key for key, case in cases.items())
+            or manifest.get("role") not in {"sft", "grpo"}
+            or not isinstance(manifest.get("checkpoint"), dict)):
+        raise ValueError("M2 cases or checkpoint identity are not sealed")
+    adapter_directory = manifest.get("adapter_directory")
+    if adapter_directory is not None:
+        metadata_path = Path(adapter_directory) / "metadata.json"
+        if not metadata_path.is_file() or sha(metadata_path) != manifest.get("adapter_metadata_sha256"):
+            raise ValueError("M2 adapter metadata differs from the frozen plan")
+    if out.exists():
+        if read_json(out / "manifest.json") != manifest:
+            raise ValueError("M2 resume changes the frozen manifest")
+        if read_json(out / "manifest-seal.json")["sha256"] != sha(out / "manifest.json"):
+            raise ValueError("M2 manifest seal changed")
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+        write_json(out / "manifest.json", manifest)
+        write_json(out / "manifest-seal.json", {"sha256": sha(out / "manifest.json")})
+        (out / "episodes").mkdir()
+    completed = {}
+    for directory in sorted((out / "episodes").iterdir()):
+        if not directory.is_dir() or directory.is_symlink() or directory.name not in cases:
+            raise ValueError("Unexpected M2 episode artifact")
+        row = read_json(directory / "status.json")
+        sealed_files(directory, row)
+        if (row.get("status") != "PASS" or row.get("case") != cases[directory.name]
+                or row.get("checkpoint") != manifest["checkpoint"]
+                or row.get("adapter_metadata_sha256") != manifest.get("adapter_metadata_sha256")
+                or row.get("model_clean") is not True):
+            raise ValueError("M2 episode does not match the frozen plan")
+        completed[directory.name] = row
+    pending = [(key, case) for key, case in sorted(cases.items()) if key not in completed][:max_units]
+    for key, case in pending:
+        before_buffers = {name: array_hash(to_array(value)) for name, value in policy.model.named_buffers()}
+        before_hooks = {name: (tuple(module._forward_hooks), tuple(module._forward_pre_hooks))
+                        for name, module in policy.model.named_modules()}
+        before_flags = {name: parameter.requires_grad for name, parameter in policy.model.named_parameters()}
+        before_modes = {name: module.training for name, module in policy.model.named_modules()}
+        with open_case(case) as (env, alignment):
+            torch.manual_seed(case["seed"])
+            torch.cuda.manual_seed_all(case["seed"])
+            random.seed(case["seed"])
+            np.random.seed(case["seed"])
+            trajectory, result = rollout_with_adapter(
+                env, policy, case["observation"]["language"], case["horizon"],
+                adapter_directory=adapter_directory, checkpoint=manifest["checkpoint"],
+            )
+        if (before_buffers != {name: array_hash(to_array(value)) for name, value in policy.model.named_buffers()}
+                or before_hooks != {name: (tuple(module._forward_hooks), tuple(module._forward_pre_hooks))
+                                    for name, module in policy.model.named_modules()}
+                or before_flags != {name: parameter.requires_grad for name, parameter in policy.model.named_parameters()}
+                or before_modes != {name: module.training for name, module in policy.model.named_modules()}):
+            raise ValueError("M2 adapter rollout left model buffers, hooks or flags changed")
+        with TemporaryDirectory(prefix="m2-episode-", dir=out) as tmp:
+            directory = Path(tmp) / key
+            directory.mkdir()
+            data = save_arrays(directory / "trajectory.npz", trajectory)
+            row = {**result, "schema": 1, "status": "PASS", "case": case,
+                   "checkpoint": manifest["checkpoint"],
+                   "adapter_metadata_sha256": manifest.get("adapter_metadata_sha256"),
+                   "alignment": alignment, "data": data, "model_clean": True,
+                   "evidence_sha256": {data["file"]: data["sha256"]}}
+            write_json(directory / "status.json", row)
+            directory.rename(out / "episodes" / key)
+            completed[key] = row
+    return {"status": "COMPLETE" if len(completed) == len(cases) else "PARTIAL",
+            "episodes": len(completed), "expected": len(cases),
+            "outcomes": outcomes(completed.values()) if len(completed) == len(cases) else None}
+
+
 def freeze(root, out, replay, r2a, summary, phase, args=None):
     validate_run(root, replay)
     r0_run = root / "outputs/research/R0" / read_json(replay / "provenance.json")["r0_3"]

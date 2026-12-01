@@ -44,6 +44,7 @@ def nominal_preflight(args):
     verify_source_inventory(args.expert_root, args.suite, audit)
     upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
     dataset = {
+        "protocol": "source_only", "manifest_sha256": sha(args.split),
         "dataset_name": SUITES[args.suite], "source_revision": SOURCE_REVISION,
         "source_files_sha256": audit["source"]["source_files_sha256"],
         "audit_sha256": sha(args.expert_root / "outputs/dataset_analysis/trajectory_data" / f"{args.suite}.json"),
@@ -51,6 +52,23 @@ def nominal_preflight(args):
         "camera": "nominal", "train_episodes": len(selected),
         "train_tasks": sorted({rows[episode_id]["task"] for episode_id in selected}),
     }
+    return upstream, config, stats, checkpoint, dataset
+
+
+def one_shot_preflight(args):
+    from scripts.research.data.expert_rlds import audit_one_shot_manifest, sha_stats
+
+    upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
+    manifest = audit_one_shot_manifest(args.dataset_manifest, stats_sha256=sha_stats(stats))
+    if manifest["source_checkpoint"] != {key: checkpoint[key] for key in ("repo_id", "revision")}:
+        raise ValueError("One-shot manifest names a different source checkpoint")
+    train = [row for row in manifest["episodes"] if row["partition"] == "train"]
+    dataset = {"protocol": "one_shot_camera", "manifest_sha256": sha(args.dataset_manifest),
+               "action_stats_sha256": sha_stats(stats),
+               "train_episodes": len(train), "train_demonstrations": len({row["demo_id"] for row in train}),
+               "train_timesteps": sum(row["length"] for row in train),
+               "train_tasks": sorted({row["original_task"] for row in train}),
+               "train_cameras": sorted({row["camera_id"] for row in train})}
     return upstream, config, stats, checkpoint, dataset
 
 
@@ -94,6 +112,117 @@ def train(args):
                       "checkpoint": metadata["checkpoint"]["repo_id"]}, indent=2))
 
 
+def train_adapter(args):
+    """One gated runner for FTM/FLA and source/one-shot supervision."""
+    import time
+    import torch
+
+    from scripts.research.data.expert_rlds import iter_nominal_samples, iter_one_shot_samples
+    from scripts.research.models.ftm import AttachedFTM, trainable_parameters as ftm_parameters
+    from scripts.research.models.fla import AttachedFLA, trainable_parameters as fla_parameters
+    from scripts.research.models.ftm_checkpoint import save_adapter, save_fla_adapter
+    from scripts.research.models.supervised_oft import native_inputs, supervised_forward
+
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    plan = read_json(args.plan)
+    arm = plan["arms"].get(args.arm)
+    if (plan.get("schema") != 1 or plan.get("status") != "PREREGISTERED_NOT_RUN"
+            or arm != {"role": args.role, "adapter": args.adapter, "protocol": args.protocol}):
+        raise ValueError("Requested role, adapter or protocol differs from the frozen M2 arm")
+    schedule = plan["schedule"]
+    if (schedule["optimizer"] != "AdamW" or schedule["weight_decay"] != 0
+            or args.lr != schedule["learning_rate"] or args.max_updates != schedule["max_updates"]
+            or args.grad_accum != schedule["gradient_accumulation"] or args.seed != schedule["seed"]
+            or args.rank != schedule["fla_rank"] or schedule["batch_size"] != 1):
+        raise ValueError("Training settings differ from the frozen M2 baseline schedule")
+
+    if args.protocol == "source_only":
+        upstream, config, stats, checkpoint, dataset = nominal_preflight(args)
+        samples = iter_nominal_samples(args.expert_root, args.suite, stats, args.timing_evidence, args.split)
+    else:
+        upstream, config, stats, checkpoint, dataset = one_shot_preflight(args)
+        samples = iter_one_shot_samples(args.dataset_manifest, stats)
+    if not args.integration_evidence or not args.integration_evidence.is_file():
+        raise ValueError("A passing, checkpoint-bound real-model integration gate is required")
+    integration = read_json(args.integration_evidence)
+    required_checks = ("zero_identity", "attachment_cleanup", "base_unchanged", "adapter_gradients",
+                       "action_logits", "native_decoding", "checkpoint_round_trip", "reload_equality",
+                       "buffers_and_modes", "memory_recorded")
+    evidence = integration.get("evidence")
+    if (integration.get("schema") != 1 or not isinstance(evidence, dict)
+            or set(evidence) != set(required_checks)
+            or any(not isinstance(item, dict) or not item.get("path") or not item.get("explanation")
+                   or not Path(item["path"]).is_file() or sha(Path(item["path"])) != item.get("sha256")
+                   for item in evidence.values())
+            or integration.get("status") != "VERIFIED" or integration.get("repo_id") != checkpoint["repo_id"]
+            or integration.get("revision") != checkpoint["revision"]
+            or integration.get("adapter") != args.adapter
+            or integration.get("config_sha256") != checkpoint["config_sha256"]
+            or integration.get("dataset_statistics_sha256") != checkpoint["dataset_statistics_sha256"]
+            or not all(integration.get("checks", {}).get(key) is True for key in required_checks)):
+        raise ValueError("Real-model integration evidence does not cover all required checks")
+    torch.manual_seed(args.seed)
+    policy = RLinfOFTAdapter.load(upstream, config)
+    torch.cuda.reset_peak_memory_stats()
+    attached_type, parameter_fn, save_fn = (
+        (AttachedFTM, ftm_parameters, save_adapter) if args.adapter == "ftm"
+        else (AttachedFLA, fla_parameters, save_fla_adapter)
+    )
+    started = time.monotonic()
+    with attached_type(policy.model, **({} if args.adapter == "ftm" else {"rank": args.rank})) as attached:
+        parameters = parameter_fn(policy.model)
+        optimizer = torch.optim.AdamW(parameters, lr=args.lr, weight_decay=0)
+        optimizer.zero_grad(set_to_none=True)
+        updates = gradient_steps = valid_tokens = samples_seen = 0
+        unique_steps, unique_demos = set(), set()
+        losses = []
+        for sample in samples:
+            rgb = torch.from_numpy(sample["rgb"]).unsqueeze(0)
+            state = torch.from_numpy(sample["state"]).unsqueeze(0)
+            inputs = native_inputs(policy.model, rgb, state, [sample["language"]])
+            tokens = torch.tensor([sample["token_ids"]], dtype=torch.long, device=inputs["input_ids"].device)
+            valid = torch.tensor([sample["valid_positions"]], dtype=torch.bool, device=tokens.device)
+            loss = supervised_forward(policy.model, inputs, tokens, valid)
+            if not torch.isfinite(loss):
+                raise ValueError("Nonfinite masked action loss")
+            (loss / args.grad_accum).backward()
+            gradient_steps += 1
+            samples_seen += 1
+            valid_tokens += int(valid.sum())
+            unique_steps.add((sample["episode_id"], sample["timestep"]))
+            if sample.get("demo_id"):
+                unique_demos.add(sample["demo_id"])
+            losses.append(float(loss.detach().cpu()))
+            if gradient_steps % args.grad_accum:
+                continue
+            torch.nn.utils.clip_grad_norm_(parameters, args.clip_grad_norm)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            updates += 1
+            if updates >= args.max_updates:
+                break
+        if updates != args.max_updates:
+            raise ValueError(f"Only {updates} of {args.max_updates} requested updates available")
+        training = {"updates": updates, "gradient_steps": gradient_steps, "samples": samples_seen,
+                    "unique_timesteps": len(unique_steps), "unique_demonstrations": len(unique_demos),
+                    "valid_action_tokens": valid_tokens, "losses": losses,
+                    "optimizer": "AdamW", "lr": args.lr, "batch_size": 1,
+                    "grad_accum": args.grad_accum, "seed": args.seed,
+                    "clip_grad_norm": args.clip_grad_norm, "precision": str(next(policy.model.parameters()).dtype),
+                    "runtime_seconds": time.monotonic() - started,
+                    "peak_cuda_memory_bytes": torch.cuda.max_memory_allocated(),
+                    "cuda_device": torch.cuda.get_device_name(),
+                    "trainable_parameters": sum(p.numel() for p in parameters),
+                    "integration_evidence_sha256": sha(args.integration_evidence),
+                    "baseline_arm": args.arm, "plan_sha256": sha(args.plan)}
+        metadata = save_fn(args.output, attached.module, checkpoint=checkpoint, dataset=dataset,
+                           stats=stats, training=training)
+    print(json.dumps({"adapter": str(args.output), "updates": updates,
+                      "parameters": training["trainable_parameters"],
+                      "checkpoint": metadata["checkpoint"]["repo_id"]}, indent=2))
+
+
 def evaluate_r1(args):
     import torch
 
@@ -129,13 +258,13 @@ def evaluate_r1(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("preflight", "train-nominal", "evaluate-r1"):
+    for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=Path, default=ROOT)
         command.add_argument("--role", choices=("sft", "grpo"), required=True)
         command.add_argument("--checkpoint-root", type=Path, required=True)
         command.add_argument("--output", type=Path, required=name != "preflight")
-        if name != "evaluate-r1":
+        if name in ("preflight", "train-nominal"):
             command.add_argument("--expert-root", type=Path, required=True)
             command.add_argument("--suite", choices=tuple(SUITES), required=True)
             command.add_argument("--timing-evidence", type=Path, required=True)
@@ -144,6 +273,23 @@ def main():
             command.add_argument("--max-updates", type=int, required=True)
             command.add_argument("--lr", type=float, default=1e-4)
             command.add_argument("--seed", type=int, default=3101)
+        if name == "train-adapter":
+            command.add_argument("--arm", choices=tuple(f"B{i}" for i in range(2, 10)), required=True)
+            command.add_argument("--plan", type=Path, default=ROOT / "configs/research/m2_baselines.json")
+            command.add_argument("--adapter", choices=("ftm", "fla"), required=True)
+            command.add_argument("--protocol", choices=("source_only", "one_shot_camera"), required=True)
+            command.add_argument("--expert-root", type=Path)
+            command.add_argument("--suite", choices=tuple(SUITES))
+            command.add_argument("--timing-evidence", type=Path)
+            command.add_argument("--split", type=Path)
+            command.add_argument("--dataset-manifest", type=Path)
+            command.add_argument("--integration-evidence", type=Path, required=True)
+            command.add_argument("--max-updates", type=int, required=True)
+            command.add_argument("--lr", type=float, default=1e-4)
+            command.add_argument("--seed", type=int, default=3101)
+            command.add_argument("--rank", type=int, default=16)
+            command.add_argument("--grad-accum", type=int, default=1)
+            command.add_argument("--clip-grad-norm", type=float, default=1.0)
         if name == "evaluate-r1":
             command.add_argument("--adapter", type=Path, required=True)
             command.add_argument("--r1", type=Path, required=True)
@@ -152,9 +298,16 @@ def main():
         _upstream, _config, _stats, checkpoint, dataset = nominal_preflight(args)
         print(json.dumps({"checkpoint": checkpoint, "dataset": dataset}, indent=2))
     elif args.command == "train-nominal":
-        if args.max_updates <= 0 or not 0 < args.lr < 1:
-            parser.error("max-updates and lr must be positive and bounded")
-        train(args)
+        parser.error("Legacy train-nominal lacks the M2 real-model gate; use train-adapter")
+    elif args.command == "train-adapter":
+        if (args.max_updates <= 0 or args.grad_accum <= 0 or args.rank <= 0
+                or not 0 < args.lr < 1 or args.clip_grad_norm <= 0):
+            parser.error("Invalid optimizer, rank or update configuration")
+        if args.protocol == "source_only" and not all((args.expert_root, args.suite, args.timing_evidence, args.split)):
+            parser.error("Source-only training needs expert root, suite, timing evidence and split")
+        if args.protocol == "one_shot_camera" and not args.dataset_manifest:
+            parser.error("One-shot training needs a verified dataset manifest")
+        train_adapter(args)
     else:
         evaluate_r1(args)
 
