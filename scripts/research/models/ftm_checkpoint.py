@@ -30,6 +30,9 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
     elif protocol == "one_shot_camera":
         if not dataset.get("manifest_sha256") or not dataset.get("action_stats_sha256"):
             raise ValueError("One-shot FTM needs verified manifest and action statistics")
+    elif protocol == "integration_probe":
+        if dataset.get("input") != "synthetic_zero_rgb" or training.get("updates") != 0:
+            raise ValueError("Integration probe must use synthetic input and zero updates")
     else:
         raise ValueError("Unknown FTM training protocol")
     directory.mkdir(parents=True)

@@ -21,6 +21,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 - `models/ftm_checkpoint.py` now supports adapter-only FLA matrices and one-shot FTM metadata, and compares live checkpoint config/statistics/upstream hashes when supplied. FLA reload verifies target names and tensor dimensions.
 - `data/expert_rlds.py` retains the source-bound nominal timing gate. It adds a one-shot manifest with hashed episode NPZ files, expert/camera/pre-action evidence references, task/demo/state/camera identities, calibrated camera geometry, partition checks, native RGB/action/state shapes, action-statistics hash, eight-step chunks and terminal masks. Same-state renderings may coexist in one partition; cross-partition state/trajectory leakage and unseen-camera identity/geometry overlap are rejected. The supplied provenance identities still require external authentication.
 - `configs/research/m2_baselines.json` freezes B0–B9 identities and the proposed first schedule. `cli/ftm.py` adds one shared FTM/FLA runner for source-only and one-shot data, checks the requested arm and schedule against that plan, uses deterministic source order, AdamW, batch one, configurable accumulation/rank/updates, adapter-only clipping and loss/count/runtime/resource metadata. The legacy `train-nominal` CLI is disabled because it lacks M2 integration gating. `models/rlinf_oft.py` loads either adapter into a scoped attachment. `experiments/closed_loop.py` adds `rollout_with_adapter` and an immutable, resumable M2 episode batch primitive. They reuse the native policy decoder, `prepare_actions_for_libero`, fresh-observation rollout, R2 simulator opening and cleanup. R2 cases/results were not edited.
+- `cli/ftm.py verify-integration` now calls `models/ftm_integration.py` for one GRPO+FTM real-model probe on synthetic RGB only. It checks fused-feature and native action identity, 56 action logits, padded-position masking, adapter-only gradients, scoped cleanup, adapter checkpoint round trip, frozen base version counters, buffer/mode restoration and peak CUDA memory. It writes measured artifacts under an exclusive M2 run directory and only emits a `VERIFIED` integration record when every check passes; failures retain `status.json` and traceback. `ftm_checkpoint.py` labels its zero-update checkpoint as `integration_probe` rather than source or one-shot data. **IMPLEMENTED, not yet CPU-tested on server or executed on a real model.**
 
 ## Verification and gates
 
@@ -37,7 +38,13 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Server M2 CPU follow-up, verified from user-provided server output.** After updating the checkout to `77231c1`, the user reran all four new fixtures with CUDA disabled: adapter closed-loop scope and native action preparation, FLA identity/gradients/checkpoint, episode batch resume/seal, and one-shot chunk/mask **all passed (4 passed, 0 failed, 0 skipped; 0.136 s)**. The earlier test-double error is resolved. These are lightweight CPU fixtures, not real-model inference.
 
-**Current next-stage CPU checks, verified from user-provided server output.** The corrected seven-test suite ran on server4 with CUDA disabled: **6 passed, 0 failed, 1 skipped (0.165 s)**. FLA target-list, adapter identity/gradients/checkpoint, evaluator scope, episode resume, one-shot chunk/mask and the tracked development manifest's internal contract passed. The external R1/R2-B source-binding test skipped because `/nfs6/jhkim/repos/rlinf/outputs/research/R2B/r2b-gate-b-local-20261130/manifest.json` is absent. That skip is an unresolved provenance blocker, not a passing source check. Locally, both development-manifest checks passed and five PyTorch/NumPy-dependent fixtures skipped. AST/JSON validation and `git diff --check` passed.
+**Current next-stage CPU checks, verified from user-provided server output.** An initial seven-test run on server4 had six passes and one skip because the external R2-B manifest was absent. After transfer and extraction of the original source-evidence bundle, the user reran the suite with CUDA disabled: **7 passed, 0 failed, 0 skipped (0.117 s)**. The previously skipped R1/R2-B source-binding test now passed. The supplied output also shows the R1 dataset, status and both observation NPZ hashes as `OK`; the preceding tar/R2-B hash lines were not included in the pasted excerpt. The command reached `git rm`, which removed the tracked transfer tar in the server working tree. These are CPU fixture and source-file checks, not real-model inference or evaluation. Locally, both development-manifest checks passed and five PyTorch/NumPy-dependent fixtures skipped. AST/JSON validation and `git diff --check` passed.
+
+**GRPO checkpoint preflight — VERIFIED from user-provided server output.** `source_policy` authenticated the 22 pinned files of `RLinf/RLinf-OpenVLAOFT-LIBERO-130` at revision `473954241c8148bc9a1bf9ed547a74523e4a7d41` on server4 with CUDA disabled. The loaded native configuration has action dimension 7, chunk length 8 and normalization mask `[True, True, True, True, True, True, False]`. This checks file bytes, pinned upstream model source and action statistics; it does not load or run the 7B model.
+
+**GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot does not reserve memory or establish that a differentiable 7B forward/backward will fit. No M2 GPU execution was started.
+
+**Gate B implementation checks — local only.** AST parsing and `git diff --check` passed for the new code. The local Python lacks NumPy/PyTorch: the nine selected M2 CPU fixtures gave **2 passed, 0 failed, 7 skipped**. The two new synthetic-probe checkpoint/comparison fixtures are among the skips and must run in the server PyTorch environment before any real-model probe. The gate remains **BLOCKED** until those CPU tests and one bounded real-model run pass.
 
 ## Next-stage readiness audit
 
@@ -47,9 +54,9 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Exposure audit — VERIFIED local records; final independence BLOCKED.** Manifest-only inspection, without reading evaluation outcomes, found 80 pilot Camera variants and 161 held-out Camera variants with no variant-ID overlap. R1 records nine shifted Camera variants across nine physical state IDs (`s00`–`s02`). R2-B Gate B reuses one R1 state. R2-B independent Gate C/D plans use six held-out Camera variant IDs (`goal:700,732`, `object:654,672`, `spatial:621,684`) and 12 state IDs (`s03`–`s04`). R2-A and later R1 analyses reference the existing R1 captures. Thus 155 held-out Camera variant IDs remain **candidates**, not certified unexposed state/camera cases: the held-out manifest contains variant IDs but no physical-state or realized camera-pose assignment, and completeness of external/server exposure records is unverified.
 
-**Development manifest — IMPLEMENTED locally; server source binding BLOCKED.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The server checkout lacks the referenced R2-B evidence artifact, so the pair cannot be used there for evaluation merely by copying the tracked snapshot. The existing M2 batch runner must recheck original R1/R2-B hashes and case identities before any run. No replacement or synthetic provenance was created; no new final set was sealed.
+**Development manifest — source binding VERIFIED on server CPU fixtures.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The server CPU test now checks the original R1/R2-B hashes and case identities successfully. No replacement or synthetic provenance was created; no new final set was sealed. This source binding does not establish real-model integration or make the development pair an independent evaluation set.
 
-**Original development evidence prepared locally; server verification pending.** The two selected R1 observation records reference `libero_goal-t00-s00-canonical.npz` and `libero_goal-t00-s00-plus-698.npz`. Their original bytes, the R1 `dataset.json` and `status.json`, and the R2-B Gate B `manifest.json` all match the hashes frozen in the development snapshot. These five files were packaged without rewriting them as `outputs/research/M2/m2-dev-source-evidence-v1.tar` (542,720 bytes; SHA-256 `3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6`). This is a case-specific transfer bundle, **not** the complete 723 MB R1 capture run or an independent final evaluation set. It has not been copied to server4.
+**Original development evidence transferred and checked.** The two selected R1 observation records reference `libero_goal-t00-s00-canonical.npz` and `libero_goal-t00-s00-plus-698.npz`. Their original bytes, the R1 `dataset.json` and `status.json`, and the R2-B Gate B `manifest.json` match the hashes frozen in the development snapshot as checked by the seven-test server run; four of the five individual file hash results are visible in the supplied excerpt. The repository-root `m2-dev-source-evidence-v1.tar` was 542,720 bytes locally, SHA-256 `3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6`. The server deleted the consumed tar in commit `4d77154`; the user reports that its push subsequently succeeded. This was a case-specific transfer bundle, **not** the complete 723 MB R1 capture run or an independent final evaluation set. Future temporary tar bundles are transferred via Git at the repository root and removed after successful verification and use.
 
 **Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime, and no bounded 7B execution was performed here. The prior 13 M1 and four M2 server CPU fixtures are not real-model identity, gradient, decode, checkpoint, buffer or simulator evidence. No integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
 
@@ -59,47 +66,13 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-The seven-test CPU suite completed with six passes and one source-evidence skip. The next safe command is a **read-only** search for the original R1/R2-B files in the two known server checkouts, comparing their hashes to the frozen development manifest:
+The tar-cleanup push, GRPO checkpoint preflight and GPU capacity snapshot are complete. The bounded FTM Gate B probe is implemented locally but not yet server-validated. After this code is transferred, run CPU fixtures with CUDA disabled. Do not start the real-model probe while the unrelated HalfCheetah GPU job shares the A5000:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
-PYTHONDONTWRITEBYTECODE=1 python -B - <<'PY'
-import hashlib, json
-from pathlib import Path
-plan = json.loads(Path('configs/research/m2_dev_gateb_grpo_v1.json').read_text())
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-for root in (Path('/nfs4/jhkim/repos/rlinf'), Path('/nfs6/jhkim/repos/rlinf')):
-    source = root / plan['case_source_manifest']
-    print(root, 'R2B manifest', digest(source) == plan['case_source_manifest_sha256'])
-    if digest(source) != plan['case_source_manifest_sha256']:
-        continue
-    r1 = root / 'outputs/research/R1' / json.loads(source.read_text())['r1']
-    for name, expected in (('dataset.json', plan['r1_dataset_sha256']),
-                           ('status.json', plan['r1_status_sha256'])):
-        print(' ', r1 / name, digest(r1 / name) == expected)
-PY
-```
-
-If `server4` is reachable from the local workstation, copy only the already verified case-specific source bundle:
-
-```bash
-ssh jhkim@server4 'mkdir -p /nfs6/jhkim/repos/rlinf/outputs/research/M2'
-scp /Users/jihyekim/Desktop/rlinf/outputs/research/M2/m2-dev-source-evidence-v1.tar \
-  jhkim@server4:/nfs6/jhkim/repos/rlinf/outputs/research/M2/
-```
-
-On server4, check the bundle digest before extraction. `tar -k` refuses to overwrite an existing R0–R2 file. Then rerun the external source-binding CPU test:
-
-```bash
-cd /nfs6/jhkim/repos/rlinf
-printf '%s  %s\n' \
-  '3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6' \
-  'outputs/research/M2/m2-dev-source-evidence-v1.tar' | sha256sum -c -
-tar -xkf outputs/research/M2/m2-dev-source-evidence-v1.tar
 source upstream/RLinf/.venv-rlvr-libero-cu121/bin/activate
 CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover \
   -s tests/research -p 'test_m2_adapters.py' -v
 ```
 
-This would validate only the development pair's source files. Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.
+The source-binding CPU gate is complete for the exposed development pair. Authenticate nominal RLDS timing or an aligned one-shot expert dataset, implement and run the bounded real-model Gate B integration check, and seal a genuinely unexposed Camera evaluation set. Those remain independent blockers to training and closed-loop measurement. No training or broad GPU command is executable under the current gates.

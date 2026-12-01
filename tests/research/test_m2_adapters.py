@@ -25,11 +25,49 @@ except ImportError:
 
 if torch is not None:
     from scripts.research.models.fla import AttachedFLA, frozen_target_names, trainable_parameters
-    from scripts.research.models.ftm_checkpoint import load_fla_adapter, save_fla_adapter
+    from scripts.research.models.ftm import FeatureTokenModulation
+    from scripts.research.models.ftm_checkpoint import (load_adapter, load_fla_adapter,
+                                                        save_adapter, save_fla_adapter)
+    from scripts.research.models.ftm_integration import _same_prediction
 
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@unittest.skipUnless(torch is not None, "PyTorch is unavailable in local CPU environment")
+class FTMIntegrationContractsTest(unittest.TestCase):
+    def test_probe_checkpoint_is_explicitly_synthetic_and_round_trips(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp) / "adapter"
+            module = FeatureTokenModulation()
+            checkpoint = {"repo_id": "fixture/grpo", "revision": "fixture-1",
+                          "path": str(Path(temp) / "base"), "config_sha256": "config",
+                          "dataset_statistics_sha256": "statistics"}
+            stats = {"q01": [-1] * 7, "q99": [1] * 7,
+                     "mask": [True] * 6 + [False]}
+            with self.assertRaises(ValueError):
+                save_adapter(directory, module, checkpoint=checkpoint,
+                             dataset={"protocol": "integration_probe", "input": "real_data"},
+                             stats=stats, training={"updates": 0})
+            self.assertFalse(directory.exists())
+            saved = save_adapter(directory, module, checkpoint=checkpoint,
+                                 dataset={"protocol": "integration_probe",
+                                          "input": "synthetic_zero_rgb"},
+                                 stats=stats, training={"updates": 0})
+            loaded, metadata = load_adapter(directory, expected_checkpoint=checkpoint)
+            self.assertEqual(saved, metadata)
+            self.assertEqual(metadata["dataset"]["protocol"], "integration_probe")
+            self.assertTrue(torch.equal(module.gamma, loaded.gamma))
+            self.assertTrue(torch.equal(module.beta, loaded.beta))
+
+    def test_prediction_comparison_checks_actions_and_tokens(self):
+        prediction = (torch.zeros(1, 8, 7),
+                      {"forward_inputs": {"action_tokens": torch.full((1, 8, 7), 31744)}})
+        self.assertTrue(_same_prediction(prediction, prediction))
+        changed = (torch.zeros(1, 8, 7),
+                   {"forward_inputs": {"action_tokens": torch.full((1, 8, 7), 31745)}})
+        self.assertFalse(_same_prediction(prediction, changed))
 
 
 class M2ManifestTests(unittest.TestCase):

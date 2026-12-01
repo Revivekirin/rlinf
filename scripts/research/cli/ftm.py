@@ -260,15 +260,54 @@ def evaluate_r1(args):
     print(json.dumps({"output": str(args.output), "pairs": len(rows)}))
 
 
+def verify_integration(args):
+    """Run one immutable, synthetic-input FTM Gate B probe on a real checkpoint."""
+    import gc
+    import traceback
+    import torch
+
+    from scripts.research.core.artifacts import create_run, write_json
+    from scripts.research.models.ftm_integration import probe_ftm
+
+    if args.role != "grpo":
+        raise ValueError("The first bounded Gate B probe is frozen to GRPO FTM")
+    out = create_run(args.root, args.run_id, stage="M2")
+    status = {"stage": "M2-Gate-B", "status": "FAIL", "role": args.role,
+              "adapter": "ftm", "updates": 0}
+    policy = None
+    try:
+        upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
+        policy = RLinfOFTAdapter.load(upstream, config)
+        probe_ftm(policy, config, checkpoint, stats, out)
+        status["status"] = "VERIFIED"
+        status["integration_sha256"] = sha(out / "integration.json")
+    except BaseException as exc:
+        status["error"] = f"{type(exc).__name__}: {exc}"
+        (out / "error.log").write_text(traceback.format_exc())
+    finally:
+        del policy
+        gc.collect()
+        if torch.cuda.is_available():
+            status["peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
+            torch.cuda.empty_cache()
+        write_json(out / "status.json", status)
+    print(json.dumps({"run": str(out), "status": status["status"],
+                      "error": status.get("error")}, indent=2))
+    if status["status"] != "VERIFIED":
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1"):
+    for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1", "verify-integration"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=Path, default=ROOT)
         command.add_argument("--role", choices=("sft", "grpo"), required=True)
         command.add_argument("--checkpoint-root", type=Path, required=True)
-        command.add_argument("--output", type=Path, required=name != "preflight")
+        command.add_argument("--output", type=Path, required=name not in ("preflight", "verify-integration"))
+        if name == "verify-integration":
+            command.add_argument("--run-id", required=True)
         if name in ("preflight", "train-nominal"):
             command.add_argument("--expert-root", type=Path, required=True)
             command.add_argument("--suite", choices=tuple(SUITES), required=True)
@@ -313,6 +352,8 @@ def main():
         if args.protocol == "one_shot_camera" and not args.dataset_manifest:
             parser.error("One-shot training needs a verified dataset manifest")
         train_adapter(args)
+    elif args.command == "verify-integration":
+        verify_integration(args)
     else:
         evaluate_r1(args)
 
