@@ -2,6 +2,56 @@
 
 No FTM training, GPU smoke test, shifted-camera generation, or pinned-upstream modification was performed.
 
+## M1 pivot: source-only zero-shot LIBERO-PLUS (2026-12-01)
+
+**Protocol freeze, proposed; no run authorized by this report.** Source is the pinned nominal `openvla/modified_libero_rlds` Goal, Spatial and LIBERO-10 RLDS plus the existing SFT/GRPO checkpoints. Target is LIBERO-PLUS Camera, used for evaluation only. Do not train or tune on any PLUS image, state pair, demonstration, reward, or outcome. Keep native RGB/prompt/observation format, native eight-by-seven decoding and action preparation, and the same seeds, horizon, reset, camera cases, and success predicate across all arms. The existing model config has `use_proprio=false`; do not add depth, proprioceptive tokens, or privileged simulator state as policy input. Simulator state remains allowed solely to initialize and audit evaluation episodes.
+
+| Data or evidence | Training | Development/diagnosis | Final evaluation |
+| --- | --- | --- | --- |
+| Nominal RLDS Goal/Spatial/LIBERO-10 | Eligible **only after** pre-action timing and source inventory gates pass | Source loss and task-held-out nominal validation | No |
+| Pinned SFT/GRPO weights and action statistics | Frozen source initialization; train adapter parameters only | Baseline comparison | Same source checkpoint identity for all GRPO arms |
+| Historical R1 pairs, R2-A/B outcomes, PLUS pilot | No | Yes; already exposed to method design | No |
+| `heldout_v1.json` | No | Previously used by R2-B independent evaluation | **Not wholly untouched**; a newly sealed, exposure-audited subset is required |
+| New PLUS camera, other OOD, nominal rollouts | No | No adaptation or hyperparameter selection from outcomes | Only after cases are sealed and exposure checked |
+| Original/regenerated HDF5, simulator state, depth | No policy training input | Provenance and replay audits only | Simulator internals for evaluation setup only |
+
+**VERIFIED exposure limits.** The PLUS pilot manifest has 560 variants, including 80 Camera variants, and pilot success outcomes have been analyzed. The held-out manifest has 1,000 variants, including 161 Camera variants, but R2-B independent evaluation already exposed six held-out Camera IDs and their outcomes. R1/R2 diagnostics exposed additional camera/state cases. Pilot and held-out are variant-disjoint but share original tasks, which is expected for seen-task camera generalization. The 155 held-out Camera IDs outside the six R2-B IDs are only a *candidate pool*: audit all saved/local/remote outcome records, physical states, camera geometry and prior decisions before sealing any as final. Do not describe the old R2-B `HELDOUT_PASS` cases or the whole `heldout_v1` as untouched final cases for this study.
+
+**VERIFIED source inspection; BLOCKED producer timing.** The native RLinf `default_forward` appends parallel action placeholders, zeros their embeddings, builds visual embeddings and returns differentiable LM logits. `supervised_oft.py` calls this path without inference mode; `supervised_action.py` selects 56 logits starting at `patches + prompt_length - 1` and vocabulary `[31744:32000]`. `AttachedFTM` hooks the fused vision output used by both `default_forward` and `predict_action_batch`, freezes the base, and exposes gamma/beta to the optimizer. CPU PyTorch fixtures passed 13/13 on server4. The archived RLDS source hashes and three sampled TFRecord payload matches authenticate those samples, but not the producer revision. The retrieved builder at `6174b0b...` pairs `image[i]` with `action[i]`, while its retrieval record explicitly says it is not authenticated as the pinned dataset producer. Establish the producing builder commit/build log or obtain matched regenerated HDF5 with image, action and state arrays and compare actual records across episode boundaries. Until then, retain the `audit_and_split` timing gate; no fabricated `VERIFIED` JSON.
+
+**Real-model integration remains unverified.** No 7B differentiable forward, real fused-output zero-identity comparison, gradient/freeze assertion, action-logit slice comparison, or adapter checkpoint round trip has run on the actual checkpoint. `ftm.py`, `supervised_oft.py`, and `ftm_checkpoint.py` have passed lightweight fixtures only. `load_adapter` checks repo ID/revision and adapter digest but does not yet compare the saved checkpoint config/statistics/upstream hashes with the live checkpoint; tighten this before a real run. `cli/ftm.py evaluate-r1` compares offline actions on saved pairs, not closed-loop success. The R2 closed-loop evaluator uses `RLinfOFTAdapter.predict` and native `prepare_actions_for_libero`, but currently has no FTM adapter arm. Add that arm to the existing evaluator/validation path without changing R0–R2 manifests or outcomes; assert attachment throughout each rollout and clean removal afterward. A real-model GPU integration check is a later gate, not an outcome claimed here.
+
+**Preregistered first comparison, pending source gates.** Use GRPO as the shared frozen initialization; use the same source episodes, action labels, order, optimizer family, learning rate, update count, prompt/processor, and checkpoint statistics for all adapted arms. Freeze source selection and training budget before reading any new PLUS outcomes. First scope is the three audited source suites; Object is a separately reported cross-suite result until its nominal source is audited. No R1/R2/pilot images, states or outcomes enter training.
+
+| Arm | Update | Active adapter scalars | Purpose |
+| --- | --- | ---: | --- |
+| A0 | Frozen GRPO, zero updates | 0 | Native baseline |
+| A1 | Full fused-feature FTM, source masked action CE | 4,352 | Main method |
+| A2 | Gamma-only FTM, beta fixed at zero, same source updates | 2,176 | Matched-update source-only ablation |
+| A3 | DINOv2-channel-only FTM (first 1,024 fused channels), other channels fixed at zero | 2,048 | Preregistered visual-region constraint; tests a spatial-feature hypothesis without target supervision |
+
+For the first run, predeclare one source-only seed, 1,000 optimizer updates, batch size one, AdamW with learning rate `1e-4` and weight decay zero, and an episode/task-balanced source order. The exact train/validation IDs and final camera/state IDs must be sealed before training; current CLI iterates one suite in source order and therefore needs a small shared sampler extension for this design. Treat this budget as a proposed preregistration, not a completed or tuned result. A2/A3 have fewer active parameters; report both updates and parameter counts. Do not use target-domain camera-consistency losses.
+
+Primary outcome is **closed-loop success on unseen PLUS Camera poses** with the same cases and seeds across arms. Secondary: matched nominal success retention, paired gained/lost cases against A0, separately labeled other PLUS categories, source training loss, trainable parameter count and measured compute, update norm, and the effective support/rank of the diagonal gamma update. Run new nominal controls with the same evaluator, horizon, sampling and reset protocol as the new OOD arms; existing nominal and PLUS pilot aggregates use different protocols and cannot form a causal retention difference. Define effective rank on normalized squared gamma magnitudes (entropy effective rank); beta is an additive vector and gets a norm/support summary, not a matrix-rank claim. Source loss and adapter geometry are diagnostics, never substitutes for closed-loop success. Report task-cluster uncertainty and case counts; do not treat pilot outcomes as confirmatory.
+
+**Minimal changes and acceptance gates.** Reuse `ftm.py`, `supervised_oft.py`, `ftm_checkpoint.py`, `expert_rlds.py`, `action_labels.py`, `supervised_action.py`, and `cli/ftm.py`. Add (1) authenticated source timing evidence and sealed source episode IDs; (2) shared three-suite balanced sampling and explicit gamma-only/DINO-only gradient masks in the existing training path; (3) complete live-checkpoint provenance checks in `ftm_checkpoint.py`; (4) an adapter arm in the existing closed-loop evaluator and its validator, with a new run schema that cannot rewrite R2 evidence; and (5) source/adapter diagnostics in existing metrics. CPU tests must cover masking, inactive-channel zero updates, source-only data eligibility, provenance mismatch, evaluator attachment/removal, native action preparation, and paired outcome indexing. Later real-model checks must establish zero-adapter native inference equality, gradient flow, freeze, 56-logit alignment, save/load, and closed-loop rollout parity before any success claim.
+
+**Permitted next commands.** The server CPU suite below has already passed. A read-only source-inventory check may now hash the pinned RLDS shards, for example Goal:
+
+```bash
+cd /nfs6/jhkim/repos/rlinf
+CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B - <<'PY'
+import json
+from pathlib import Path
+from scripts.research.data.expert_rlds import verify_source_inventory
+root = Path('/nfs4/jhkim/repos/vla-rlvr')
+audit = json.loads((root / 'outputs/dataset_analysis/trajectory_data/goal.json').read_text())
+print(verify_source_inventory(root, 'goal', audit))
+PY
+```
+
+This checks file identity, not image/action timing. No `preflight`, training, adapter evaluation, or GPU command is eligible until the timing, split, integration and final-case gates above are satisfied.
+
 ## Implementation
 
 **VERIFIED in code.** `scripts/research/models/ftm.py` attaches zero-initialized per-channel gamma/beta at `vision_backbone`'s fused `[B,256,2176]` output by a scoped output-replacement hook. The hook is active for both native `predict_action_batch` inference and the differentiable `default_forward` path, then removes itself explicitly. The attachment freezes the original policy and exposes only `ftm.gamma` and `ftm.beta` to the optimizer; detachment restores the policy's original parameter-gradient and train/eval flags. The pinned upstream model file is unchanged.
@@ -14,18 +64,24 @@ No FTM training, GPU smoke test, shifted-camera generation, or pinned-upstream m
 
 **VERIFIED locally, 2026-11-30.** `python3 -B -m unittest tests.research.test_action_labels tests.research.test_expert_rlds tests.research.test_ftm_training -v`: 13 tests total, 8 passed, 0 failed, 5 PyTorch-dependent tests skipped because local Python has no PyTorch. Passed: four native action checks; source timing/strict task gate; source inventory; seen-task state/camera split gate; pinned upstream action-source hash. Skipped: zero identity/hook/freeze/gradients and optimizer scope; native logit/loss masking; native processor; adapter checkpoint; shared inference/training hook. `git diff --check` passed; both pinned upstream worktrees are clean. No real-model numerical equivalence is claimed.
 
-| Result | Test methods |
+**VERIFIED from user-provided `server4` output, 2026-12-01.** With `CUDA_VISIBLE_DEVICES=""` and PyTorch enabled, file-pattern discovery ran 4 action-label tests, 3 RLDS gate tests, and 6 FTM tests: **13 passed, 0 failed, 0 skipped**. These are lightweight CPU fixtures; the 7B checkpoint was not loaded. The earlier package-qualified command failed to import `tests.research` before running test bodies; those three collection errors are superseded by this successful run. No real-model numerical equivalence is claimed.
+
+| Server result | Test methods |
 | --- | --- |
 | PASS | `test_255_centers_and_256_admissible_ids`, `test_arm_round_trip_is_within_half_bin`, `test_checkpoint_mask_and_gripper_inverse`, `test_chunk_order_and_terminal_mask` |
 | PASS | `test_requires_timing_provenance_and_task_disjoint_split`, `test_protocol_split_allows_seen_tasks_but_rejects_state_and_camera_leakage`, `test_source_inventory_detects_changed_shard`, `test_pinned_upstream_action_source_is_unchanged` |
-| SKIP (no local torch) | `test_zero_identity_attachment_removal_and_gradients`, `test_inference_and_training_entry_points_share_attachment`, `test_native_logit_slice_and_masked_cross_entropy`, `test_training_uses_native_prompt_and_processor`, `test_adapter_only_checkpoint` |
-| FAIL | None |
-
-**BLOCKED server execution.** `server4` is not resolvable from this desktop sandbox; the requested out-of-sandbox SSH retry was rejected by automatic approval review. Therefore no server PyTorch test is reported as passed or failed. Run the exact CPU-only command below on `server4` after the local M1 files are available there; report each test's result before any training.
+| PASS | `test_zero_identity_attachment_removal_and_gradients`, `test_inference_and_training_entry_points_share_attachment`, `test_native_logit_slice_and_masked_cross_entropy`, `test_training_uses_native_prompt_and_processor`, `test_adapter_only_checkpoint` |
+| FAIL / SKIP | None |
 
 **VERIFIED archive and reader; BLOCKED physical timing.** The archived `openvla/modified_libero_rlds` revision is `a7c9ae18499b6eea8a32f78a9302327b752b1b5f`: Goal 428 episodes/18 inventoried files (source digest `37f4a8c1...2186381`), Spatial 432/18 (`c61f8b4e...38fbcee9c`), LIBERO-10 379/34 (`77b21fc2...6ebebd1e3a9e`). `experiments/fewshot_sft/prepare_dataset.py` reads TFDS steps, and `experiments/dataset_analysis/audit.py` records episode payload hashes. User-provided server checks matched the first episode payload for all three suites (112, 110, 214 steps), not the full archive. The retrieved builder at revision `6174b0b...` pairs `obs/agentview_rgb[i]` with `actions[i]`; the OFT regeneration loop records the current observation and action before `env.step(action)`. Its own retrieval record says the builder revision is **not authenticated as the pinned RLDS producer**. The TFRecord payload checks cannot establish the original HDF5 image/action timing without that producer link or matched source HDF5 records. Pre-action alignment therefore remains INFERRED, and the timing gate remains closed.
 
-**BLOCKED expert reconstruction.** The two documented server roots `/nfs4/jhkim/repos/vla-rlvr/data` and `/nfs4/jhkim/repos/rlinf/upstream/LIBERO-plus/libero/datasets` yielded zero HDF5 in the user-provided check; the corresponding local roots also have none. This is not a scan of every server mount. RLDS exposes 8D EEF state, 7D joints, images and actions, but not flattened MuJoCo state, controller state or episode XML. The historical `episode_metadata.file_path` points to `/iris/u/moojink/prismatic-dev/LIBERO/libero/datasets/regenerated--no_noops/<suite>/<task>_demo.hdf5`; it is a source-location lead, not an accessible acquisition URL. LIBERO-PLUS documents [RLDS](https://huggingface.co/datasets/Sylvest/libero_plus_rlds), [LeRobot](https://huggingface.co/datasets/Sylvest/libero_plus_lerobot) and [per-suite data](https://huggingface.co/datasets/Sylvest/libero_plus_data_4suite/tree/main), but those are separate distributions whose HDF5 state/XML schema and alignment have not been verified. Safe alternatives are obtaining the original regenerated HDF5 from its custodian, or reconstructing and validating a new expert rollout from original demo actions and task XML with per-step state/error checks. Neither is available as an aligned shifted-camera dataset now. No download or trajectory generation occurred.
+**BLOCKED expert reconstruction.** User-provided server output verifies the `vla-rlvr` checkout at `/nfs4/jhkim/repos/vla-rlvr` and the active `rlinf` checkout at `/nfs6/jhkim/repos/rlinf`; LIBERO-PLUS checkouts exist under both `/nfs4` and `/nfs6`. The prior `/nfs4/jhkim/repos/vla-rlvr/data` and `/nfs4/jhkim/repos/rlinf/upstream/LIBERO-plus/libero/datasets` inventory found zero HDF5. The `/nfs6/jhkim/repos/vla-rlvr` checkout and `/nfs6/jhkim/repos/rlinf/upstream/LIBERO-plus/libero/datasets` directory do not exist. Thus no original regenerated HDF5 is available in the documented locations inspected; no exhaustive server-wide absence is claimed. The local corresponding roots contain no HDF5. RLDS exposes 8D EEF state, 7D joints, images and actions, but not flattened MuJoCo state, controller state or episode XML. The historical `episode_metadata.file_path` points to `/iris/u/moojink/prismatic-dev/LIBERO/libero/datasets/regenerated--no_noops/<suite>/<task>_demo.hdf5`; it is a source-location lead, not an accessible acquisition URL. LIBERO-PLUS documents [RLDS](https://huggingface.co/datasets/Sylvest/libero_plus_rlds), [LeRobot](https://huggingface.co/datasets/Sylvest/libero_plus_lerobot) and [per-suite data](https://huggingface.co/datasets/Sylvest/libero_plus_data_4suite/tree/main), but those are separate distributions whose HDF5 state/XML schema and alignment have not been verified. Safe alternatives are obtaining the original regenerated HDF5 from its custodian, or reconstructing and validating a new expert rollout from original demo actions and task XML with per-step state/error checks. Neither is available as an aligned shifted-camera dataset now. No download or trajectory generation occurred.
+
+**Next action:** obtain the original regenerated HDF5 (including flattened simulator states and actions) from its source custodian or locate an authenticated alternate copy, plus the matching task BDDL/environment assets; inspect the actual XML metadata, schema, and per-step replay alignment. The inspected OpenVLA-OFT regeneration source writes `states` and `actions` but does not itself establish an episode `model_file` field. Independently authenticate the RLDS producer revision against the pinned TFRecords and source HDF5 timing before writing VERIFIED timing evidence. Do not start training while either gate remains open.
+
+**2026-12-01 source check.** User-provided server output confirms the historical `/iris/u/moojink/prismatic-dev/LIBERO/libero/datasets/regenerated--no_noops` directory is inaccessible (`MISSING`). The archived RLDS episode metadata resolves to **30 distinct regenerated HDF5 paths: 10 Goal, 10 Spatial, 10 LIBERO-10**; this is an inventory of required source filenames, not an inventory of accessible files. The [official LIBERO README](https://github.com/Lifelong-Robot-Learning/LIBERO/blob/master/README.md) documents acquisition of **raw** demonstrations through `benchmark_scripts/download_libero_datasets.py`. The [OpenVLA-OFT regeneration source](https://github.com/moojink/openvla-oft/blob/main/experiments/robot/libero/regenerate_libero_dataset.py) consumes raw HDF5 and writes filtered regenerated HDF5; raw downloads cannot be substituted for the exact files used to create the pinned RLDS. An [open upstream request](https://github.com/moojink/openvla-oft/issues/153) asks for those exact intermediate HDF5 files and shows no release link. The next dependency is access to that exact regenerated source or an explicitly approved reconstruction with per-episode checks; neither was downloaded or generated here.
+
+**Acquisition distinction.** The pinned LIBERO-PLUS checkout contains `benchmark_scripts/download_libero_datasets.py --datasets {libero_goal,libero_spatial,libero_100} --use-huggingface --download-dir ...`; its Hugging Face branch fetches the public **raw** datasets and uses `force_download=True`. It does not fetch the 30 exact regenerated HDF5 files. No documented public command for those exact files was verified, so running the raw downloader now would consume storage without closing the M1 source-alignment gate.
 
 The timing evidence JSON required by `audit_and_split` must contain `status: VERIFIED`, `alignment: pre_action`, the pinned `source_revision`, `source_files_sha256` and `dataset_name` from the audited RLDS archive, and hashed file evidence for `producer_identity`, `image_action_alignment`, and `state_action_alignment`. This file must record actual source review; do not fabricate it to bypass the gate.
 
@@ -33,46 +89,16 @@ The timing evidence JSON required by `audit_and_split` must contain `status: VER
 
 ## Later commands
 
-After the new files are present on the server, run the CPU checks first:
+The completed server CPU checks used:
 
 ```bash
-cd /nfs4/jhkim/repos/rlinf
+cd /nfs6/jhkim/repos/rlinf
 source upstream/RLinf/.venv-rlvr-libero-cu121/bin/activate
-CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest \
-  tests.research.test_action_labels tests.research.test_expert_rlds \
-  tests.research.test_ftm_training -v
+for name in test_action_labels test_expert_rlds test_ftm_training; do
+  test -f "tests/research/${name}.py" || { echo "Missing ${name}.py in server checkout"; exit 1; }
+  CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover \
+    -s tests/research -p "${name}.py" -v || exit 1
+done
 ```
 
-After the timing and split evidence files exist, a nominal preflight is read-only. It hashes the source shards and verifies the pinned checkpoint:
-
-```bash
-python -B -m scripts.research.cli.ftm preflight \
-  --role grpo --checkpoint-root /nfs4/jhkim/repos/rlinf/checkpoints \
-  --expert-root /nfs4/jhkim/repos/vla-rlvr --suite goal \
-  --timing-evidence /ABS/PATH/goal-timing.json \
-  --split /ABS/PATH/goal-task-split.json
-```
-
-Only after that preflight and the CPU tests pass, the following **later** command runs one nominal-path optimization update. It is not shifted-camera adaptation:
-
-```bash
-python -B -m scripts.research.cli.ftm train-nominal \
-  --role grpo --checkpoint-root /nfs4/jhkim/repos/rlinf/checkpoints \
-  --expert-root /nfs4/jhkim/repos/vla-rlvr --suite goal \
-  --timing-evidence /ABS/PATH/goal-timing.json \
-  --split /ABS/PATH/goal-task-split.json \
-  --max-updates 1 --lr 0.0001 \
-  --output /ABS/PATH/NEW-adapter-directory
-```
-
-The following **later** command uses the existing native inference path for offline R1 camera pairs. It reports action differences, not task success:
-
-```bash
-python -B -m scripts.research.cli.ftm evaluate-r1 \
-  --role grpo --checkpoint-root /nfs4/jhkim/repos/rlinf/checkpoints \
-  --adapter /ABS/PATH/NEW-adapter-directory \
-  --r1 /nfs4/jhkim/repos/rlinf/outputs/research/R1/r1-capture-20261127T063211Z-3098626 \
-  --output /ABS/PATH/NEW-r1-ftm-comparison.json
-```
-
-Replace `--role grpo` with `--role sft` and use a separately trained adapter for the SFT policy. The adapter checkpoint loader rejects a source-checkpoint identity mismatch.
+The former nominal `preflight`, `train-nominal`, and offline `evaluate-r1` command examples are intentionally withheld under the source-only pivot. Their prerequisites are not yet verified, and `evaluate-r1` cannot measure the primary closed-loop outcome. Reissue exact commands only after source timing, split, checkpoint integration, and evaluation case gates pass.
