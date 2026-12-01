@@ -154,7 +154,16 @@ class FLATests(unittest.TestCase):
                         {"forward_inputs": {"action_tokens": torch.full((1, 8, 7), 31744)}})
 
         action_utils = types.ModuleType("rlinf.envs.action_utils")
-        action_utils.prepare_actions_for_libero = lambda actions, kind: actions.numpy()
+        prepared_inputs = []
+
+        def prepare_actions(actions, kind):
+            self.assertIsInstance(actions, np.ndarray)
+            self.assertEqual(actions.shape, (1, 8, 7))
+            self.assertEqual(kind, "openvla_oft")
+            prepared_inputs.append(actions.copy())
+            return actions.copy()
+
+        action_utils.prepare_actions_for_libero = prepare_actions
         rlinf = types.ModuleType("rlinf")
         envs = types.ModuleType("rlinf.envs")
         with patch.dict(sys.modules, {"rlinf": rlinf, "rlinf.envs": envs,
@@ -165,6 +174,7 @@ class FLATests(unittest.TestCase):
         self.assertFalse(policy.active)
         self.assertEqual(result["steps"], 1)
         self.assertEqual(trajectory["tokens"].shape, (1, 8, 7))
+        self.assertEqual(len(prepared_inputs), 1)
 
     @unittest.skipIf(np is None, "NumPy unavailable in local CPU environment")
     def test_m2_episode_batch_resume_and_immutable_manifest(self):
