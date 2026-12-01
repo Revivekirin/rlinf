@@ -37,7 +37,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Server M2 CPU follow-up, verified from user-provided server output.** After updating the checkout to `77231c1`, the user reran all four new fixtures with CUDA disabled: adapter closed-loop scope and native action preparation, FLA identity/gradients/checkpoint, episode batch resume/seal, and one-shot chunk/mask **all passed (4 passed, 0 failed, 0 skipped; 0.136 s)**. The earlier test-double error is resolved. These are lightweight CPU fixtures, not real-model inference.
 
-**Current next-stage CPU checks.** The user ran the extended six-test suite on server4 with CUDA disabled: five passed; the development source-binding test errored because the server checkout lacks the prior R2-B `manifest.json` under `outputs/`. The FLA target-list check passed. The test now separates the tracked manifest's internal contract from its external R1/R2-B evidence comparison; the latter explicitly skips when those source files are absent. It does not mark the missing provenance verified. Locally, both development-manifest checks passed and five PyTorch/NumPy-dependent fixtures skipped. AST/JSON validation and `git diff --check` passed. The corrected seven-test suite still needs a server rerun.
+**Current next-stage CPU checks, verified from user-provided server output.** The corrected seven-test suite ran on server4 with CUDA disabled: **6 passed, 0 failed, 1 skipped (0.165 s)**. FLA target-list, adapter identity/gradients/checkpoint, evaluator scope, episode resume, one-shot chunk/mask and the tracked development manifest's internal contract passed. The external R1/R2-B source-binding test skipped because `/nfs6/jhkim/repos/rlinf/outputs/research/R2B/r2b-gate-b-local-20261130/manifest.json` is absent. That skip is an unresolved provenance blocker, not a passing source check. Locally, both development-manifest checks passed and five PyTorch/NumPy-dependent fixtures skipped. AST/JSON validation and `git diff --check` passed.
 
 ## Next-stage readiness audit
 
@@ -49,6 +49,8 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Development manifest — IMPLEMENTED locally; server source binding BLOCKED.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The server checkout lacks the referenced R2-B evidence artifact, so the pair cannot be used there for evaluation merely by copying the tracked snapshot. The existing M2 batch runner must recheck original R1/R2-B hashes and case identities before any run. No replacement or synthetic provenance was created; no new final set was sealed.
 
+**Original development evidence prepared locally; server verification pending.** The two selected R1 observation records reference `libero_goal-t00-s00-canonical.npz` and `libero_goal-t00-s00-plus-698.npz`. Their original bytes, the R1 `dataset.json` and `status.json`, and the R2-B Gate B `manifest.json` all match the hashes frozen in the development snapshot. These five files were packaged without rewriting them as `outputs/research/M2/m2-dev-source-evidence-v1.tar` (542,720 bytes; SHA-256 `3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6`). This is a case-specific transfer bundle, **not** the complete 723 MB R1 capture run or an independent final evaluation set. It has not been copied to server4.
+
 **Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime, and no bounded 7B execution was performed here. The prior 13 M1 and four M2 server CPU fixtures are not real-model identity, gradient, decode, checkpoint, buffer or simulator evidence. No integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
 
 ## Remaining implementation limits
@@ -57,13 +59,47 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-After syncing the corrected test, rerun the lightweight CPU suite on the server. A missing R1/R2-B source should now appear as an explicit skip, while the tracked manifest's internal contract remains tested:
+The seven-test CPU suite completed with six passes and one source-evidence skip. The next safe command is a **read-only** search for the original R1/R2-B files in the two known server checkouts, comparing their hashes to the frozen development manifest:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
+PYTHONDONTWRITEBYTECODE=1 python -B - <<'PY'
+import hashlib, json
+from pathlib import Path
+plan = json.loads(Path('configs/research/m2_dev_gateb_grpo_v1.json').read_text())
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+for root in (Path('/nfs4/jhkim/repos/rlinf'), Path('/nfs6/jhkim/repos/rlinf')):
+    source = root / plan['case_source_manifest']
+    print(root, 'R2B manifest', digest(source) == plan['case_source_manifest_sha256'])
+    if digest(source) != plan['case_source_manifest_sha256']:
+        continue
+    r1 = root / 'outputs/research/R1' / json.loads(source.read_text())['r1']
+    for name, expected in (('dataset.json', plan['r1_dataset_sha256']),
+                           ('status.json', plan['r1_status_sha256'])):
+        print(' ', r1 / name, digest(r1 / name) == expected)
+PY
+```
+
+If `server4` is reachable from the local workstation, copy only the already verified case-specific source bundle:
+
+```bash
+ssh jhkim@server4 'mkdir -p /nfs6/jhkim/repos/rlinf/outputs/research/M2'
+scp /Users/jihyekim/Desktop/rlinf/outputs/research/M2/m2-dev-source-evidence-v1.tar \
+  jhkim@server4:/nfs6/jhkim/repos/rlinf/outputs/research/M2/
+```
+
+On server4, check the bundle digest before extraction. `tar -k` refuses to overwrite an existing R0–R2 file. Then rerun the external source-binding CPU test:
+
+```bash
+cd /nfs6/jhkim/repos/rlinf
+printf '%s  %s\n' \
+  '3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6' \
+  'outputs/research/M2/m2-dev-source-evidence-v1.tar' | sha256sum -c -
+tar -xkf outputs/research/M2/m2-dev-source-evidence-v1.tar
 source upstream/RLinf/.venv-rlvr-libero-cu121/bin/activate
 CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover \
   -s tests/research -p 'test_m2_adapters.py' -v
 ```
 
-Before using the development pair on server4, transfer the **original** R1/R2-B source artifacts and verify their recorded hashes. The tracked M2 snapshot alone is insufficient. Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.
+This would validate only the development pair's source files. Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.
