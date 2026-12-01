@@ -33,25 +33,34 @@ def digest(path):
 
 
 class M2ManifestTests(unittest.TestCase):
-    def test_development_cases_are_source_bound_and_exposed(self):
+    def test_development_manifest_internal_contract(self):
         root = Path(__file__).resolve().parents[2]
         manifest = json.loads((root / "configs/research/m2_dev_gateb_grpo_v1.json").read_text())
         self.assertEqual(manifest["protocol"], "development_diagnostic")
         self.assertIn("never final evaluation", manifest["exposure"])
         self.assertEqual(len(manifest["cases"]), 2)
-        source_path = root / manifest["case_source_manifest"]
-        self.assertEqual(digest(source_path), manifest["case_source_manifest_sha256"])
-        source = json.loads(source_path.read_text())
-        r1 = root / "outputs/research/R1" / source["r1"]
-        self.assertEqual(digest(r1 / "dataset.json"), manifest["r1_dataset_sha256"])
-        self.assertEqual(digest(r1 / "status.json"), manifest["r1_status_sha256"])
-        self.assertEqual(manifest["checkpoint"], source["selection"]["checkpoints"]["grpo"])
         self.assertEqual({case["view"] for case in manifest["cases"].values()}, {"id", "ood"})
         for key, case in manifest["cases"].items():
             self.assertEqual(hashlib.sha256(json.dumps(case, sort_keys=True, allow_nan=False).encode()).hexdigest(), key)
-            self.assertIn(case, source["cases"].values())
             self.assertIn("camera", case["observation"])
             self.assertEqual(case["horizon"], 32)
+
+    def test_development_cases_match_available_r1_r2b_evidence(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = json.loads((root / "configs/research/m2_dev_gateb_grpo_v1.json").read_text())
+        source_path = root / manifest["case_source_manifest"]
+        if not source_path.is_file():
+            self.skipTest(f"R2B source evidence unavailable: {source_path}")
+        self.assertEqual(digest(source_path), manifest["case_source_manifest_sha256"])
+        source = json.loads(source_path.read_text())
+        r1 = root / "outputs/research/R1" / source["r1"]
+        if not (r1 / "dataset.json").is_file() or not (r1 / "status.json").is_file():
+            self.skipTest(f"R1 source evidence unavailable: {r1}")
+        self.assertEqual(digest(r1 / "dataset.json"), manifest["r1_dataset_sha256"])
+        self.assertEqual(digest(r1 / "status.json"), manifest["r1_status_sha256"])
+        self.assertEqual(manifest["checkpoint"], source["selection"]["checkpoints"]["grpo"])
+        for key, case in manifest["cases"].items():
+            self.assertIn(case, source["cases"].values())
 
 
 @unittest.skipIf(np is None, "NumPy unavailable in local CPU environment")

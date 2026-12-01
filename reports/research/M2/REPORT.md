@@ -37,7 +37,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Server M2 CPU follow-up, verified from user-provided server output.** After updating the checkout to `77231c1`, the user reran all four new fixtures with CUDA disabled: adapter closed-loop scope and native action preparation, FLA identity/gradients/checkpoint, episode batch resume/seal, and one-shot chunk/mask **all passed (4 passed, 0 failed, 0 skipped; 0.136 s)**. The earlier test-double error is resolved. These are lightweight CPU fixtures, not real-model inference.
 
-**Current next-stage local checks.** The new development-manifest provenance test passed. The other five M2 fixtures, including the newly frozen FLA target-list check, were skipped locally because this Python has no NumPy/PyTorch. AST/JSON validation and `git diff --check` passed. The extended six-test M2 suite needs a server CPU rerun; the earlier four-pass server result does not cover the two new checks.
+**Current next-stage CPU checks.** The user ran the extended six-test suite on server4 with CUDA disabled: five passed; the development source-binding test errored because the server checkout lacks the prior R2-B `manifest.json` under `outputs/`. The FLA target-list check passed. The test now separates the tracked manifest's internal contract from its external R1/R2-B evidence comparison; the latter explicitly skips when those source files are absent. It does not mark the missing provenance verified. Locally, both development-manifest checks passed and five PyTorch/NumPy-dependent fixtures skipped. AST/JSON validation and `git diff --check` passed. The corrected seven-test suite still needs a server rerun.
 
 ## Next-stage readiness audit
 
@@ -47,7 +47,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Exposure audit — VERIFIED local records; final independence BLOCKED.** Manifest-only inspection, without reading evaluation outcomes, found 80 pilot Camera variants and 161 held-out Camera variants with no variant-ID overlap. R1 records nine shifted Camera variants across nine physical state IDs (`s00`–`s02`). R2-B Gate B reuses one R1 state. R2-B independent Gate C/D plans use six held-out Camera variant IDs (`goal:700,732`, `object:654,672`, `spatial:621,684`) and 12 state IDs (`s03`–`s04`). R2-A and later R1 analyses reference the existing R1 captures. Thus 155 held-out Camera variant IDs remain **candidates**, not certified unexposed state/camera cases: the held-out manifest contains variant IDs but no physical-state or realized camera-pose assignment, and completeness of external/server exposure records is unverified.
 
-**Development manifest — IMPLEMENTED, not final evaluation.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. The output path is ignored by Git; materialize it independently on the server from the tracked snapshot before using it. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The existing M2 batch runner now rechecks these source hashes and case identities on resume. This is suitable only for engineering development; no new final set was sealed.
+**Development manifest — IMPLEMENTED locally; server source binding BLOCKED.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The server checkout lacks the referenced R2-B evidence artifact, so the pair cannot be used there for evaluation merely by copying the tracked snapshot. The existing M2 batch runner must recheck original R1/R2-B hashes and case identities before any run. No replacement or synthetic provenance was created; no new final set was sealed.
 
 **Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime, and no bounded 7B execution was performed here. The prior 13 M1 and four M2 server CPU fixtures are not real-model identity, gradient, decode, checkpoint, buffer or simulator evidence. No integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
 
@@ -57,7 +57,7 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-After syncing these changes, run the extended lightweight CPU tests on the existing server environment. The new target-list and development-manifest checks have **not** yet run there:
+After syncing the corrected test, rerun the lightweight CPU suite on the server. A missing R1/R2-B source should now appear as an explicit skip, while the tracked manifest's internal contract remains tested:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
@@ -66,27 +66,4 @@ CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover
   -s tests/research -p 'test_m2_adapters.py' -v
 ```
 
-To materialize the already frozen **development-only** pair on the server, without overwriting existing results:
-
-```bash
-cd /nfs6/jhkim/repos/rlinf
-python -B - <<'PY'
-import hashlib, json
-from pathlib import Path
-source = Path('configs/research/m2_dev_gateb_grpo_v1.json')
-out = Path('outputs/research/M2/m2-dev-gateb-grpo-v1')
-payload = source.read_bytes()
-digest = hashlib.sha256(payload).hexdigest()
-if out.exists():
-    assert (out / 'manifest.json').read_bytes() == payload
-    assert json.loads((out / 'manifest-seal.json').read_text())['sha256'] == digest
-else:
-    out.mkdir(parents=True)
-    (out / 'manifest.json').write_bytes(payload)
-    (out / 'manifest-seal.json').write_text(json.dumps({'sha256': digest}, indent=2) + '\n')
-    (out / 'episodes').mkdir()
-print('development manifest:', out, digest)
-PY
-```
-
-Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.
+Before using the development pair on server4, transfer the **original** R1/R2-B source artifacts and verify their recorded hashes. The tracked M2 snapshot alone is insufficient. Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.
