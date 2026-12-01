@@ -35,6 +35,14 @@ def _training_targets(inference_tokens, device):
     return inference_tokens.reshape(1, 56).to(device=device, dtype=torch.long).clone()
 
 
+def _same_state_dict(left, right):
+    """Compare saved CPU weights with a live adapter on any device."""
+    return set(left) == set(right) and all(
+        torch.equal(left[name].detach().cpu(), right[name].detach().cpu())
+        for name in left
+    )
+
+
 def probe_ftm(policy, checkpoint, stats, out):
     """Measure all Gate B contracts on one synthetic input, without an optimizer step."""
     model = policy.model
@@ -118,14 +126,14 @@ def probe_ftm(policy, checkpoint, stats, out):
                 and all(p.grad is None for p in base_parameters),
                 gamma_grad_norm=float(attached.module.gamma.grad.float().norm().detach().cpu()),
                 beta_grad_norm=float(attached.module.beta.grad.float().norm().detach().cpu()))
+        del outputs, logits, loss, inputs, target, padded_changed, valid
         directory = out / "adapter"
         metadata = save_adapter(directory, attached.module, checkpoint=checkpoint,
                                 dataset={"protocol": "integration_probe", "input": "synthetic_zero_rgb"},
                                 stats=stats, training={"updates": 0, "purpose": "Gate B only"})
         reloaded, loaded_metadata = load_adapter(directory, expected_checkpoint=checkpoint)
         checked("checkpoint_round_trip", metadata == loaded_metadata
-                and all(torch.equal(value, reloaded.state_dict()[name])
-                        for name, value in attached.module.state_dict().items()),
+                and _same_state_dict(attached.module.state_dict(), reloaded.state_dict()),
                 adapter_sha256=metadata["adapter_sha256"],
                 metadata_sha256=sha(directory / "metadata.json"))
     checked("attachment_cleanup", not hasattr(model, "ftm")

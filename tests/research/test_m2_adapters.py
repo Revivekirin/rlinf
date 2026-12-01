@@ -29,7 +29,7 @@ if torch is not None:
     from scripts.research.models.ftm_checkpoint import (load_adapter, load_fla_adapter,
                                                         save_adapter, save_fla_adapter)
     from scripts.research.models.ftm_integration import (_observation, _same_prediction,
-                                                          _training_targets)
+                                                          _same_state_dict, _training_targets)
 
 
 def digest(path):
@@ -38,6 +38,14 @@ def digest(path):
 
 @unittest.skipUnless(torch is not None, "PyTorch is unavailable in local CPU environment")
 class FTMIntegrationContractsTest(unittest.TestCase):
+    def test_adapter_state_comparison_checks_keys_and_values(self):
+        state = {"gamma": torch.zeros(2176), "beta": torch.ones(2176)}
+        self.assertTrue(_same_state_dict(state, {name: value.clone() for name, value in state.items()}))
+        self.assertFalse(_same_state_dict(state, {"gamma": state["gamma"]}))
+        changed = {name: value.clone() for name, value in state.items()}
+        changed["beta"][0] = 2
+        self.assertFalse(_same_state_dict(state, changed))
+
     def test_probe_uses_native_raw_rgb_shape(self):
         observation = _observation()
         self.assertEqual(tuple(observation["main_images"].shape), (1, 256, 256, 3))

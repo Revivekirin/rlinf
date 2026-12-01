@@ -29,7 +29,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 | --- | --- | --- |
 | A — nominal data | **BLOCKED** | Goal/Spatial/LIBERO-10 source inventories and sampled episode payloads matched on server, but producer identity and pre-action image/action timing of the pinned RLDS are unverified. Placeholder TFDS metadata adds no provenance. Keep `audit_and_split` closed. |
 | A — one-shot data | **BLOCKED** | No accessible aligned expert trajectory plus camera render dataset or sealed adaptation/evaluation split. Historical 30 regenerated HDF5 paths under `/iris/.../regenerated--no_noops` are unavailable. A newly and independently verified dataset is eligible; the old HDF5 is not mandatory. |
-| B — real-model integration | **BLOCKED** | No real checkpoint zero-identity, gradient/freeze, 56-logit, decode, save/reload, buffer/mode or memory check has run. The runner requires a checkpoint-bound record with hashed evidence for each of ten checks; a self-labeled `VERIFIED` JSON alone is insufficient. Authenticate actual bounded integration artifacts before invoking training. |
+| B — real-model integration | **BLOCKED** | A capped GRPO+FTM probe recorded five passing real-model checks, then failed at CPU/CUDA checkpoint tensor comparison. Save/reload, cleanup, buffer/mode and final memory checks remain incomplete. The training runner requires a checkpoint-bound record with hashed evidence for all ten checks; partial progress is insufficient. |
 | C — bounded training path | **BLOCKED** | Requires A and B, then finite masked CE, adapter-only gradients, valid checkpoint and leak-free manifest on the real model. |
 | D — B2–B9 training | **BLOCKED** | No run. Do not use target outcomes for schedule selection. Proposed initial source-compatible setting: AdamW, lr `1e-4`, batch one, gradient accumulation one, 1,000 updates, rank 16 for FLA, one seed; freeze source IDs and budget first. This is not claimed optimal. |
 | E — B0–B9 closed-loop evaluation | **BLOCKED** | Requires a separately sealed and exposure-audited Camera set, matching nominal cases, Gate B and completed adapted checkpoints for B2–B9. B0/B1 frozen controls also await the sealed M2 protocol. |
@@ -42,11 +42,13 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **GRPO checkpoint preflight — VERIFIED from user-provided server output.** `source_policy` authenticated the 22 pinned files of `RLinf/RLinf-OpenVLAOFT-LIBERO-130` at revision `473954241c8148bc9a1bf9ed547a74523e4a7d41` on server4 with CUDA disabled. The loaded native configuration has action dimension 7, chunk length 8 and normalization mask `[True, True, True, True, True, True, False]`. This checks file bytes, pinned upstream model source and action statistics; it does not load or run the 7B model.
 
-**GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot does not reserve memory or establish that a differentiable 7B forward/backward will fit. No M2 GPU execution was started.
+**GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the initial query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot did not reserve memory or establish that a differentiable 7B forward/backward would fit; subsequent bounded probes are recorded below.
 
 **First Gate B invocation — FAILED before model load.** The user attempted one capped probe in `m2-gateb-grpo-ftm-20261201T115429Z-4031851` while 22,472 MiB was free. `status.json` reports `AuditBlocked: Native environment unavailable: No module named 'rlinf'` and `peak_allocated_bytes: 0`. No identity, gradient, loss or decode result was obtained. A subsequent CUDA-disabled import with `PYTHONPATH` pointed to the pinned NFS6 checkout printed `PINNED_IMPORT_OK` after exact source-path assertions. TensorFlow/protobuf stderr messages did not stop the import. The original failed run remains unchanged; retry requires a new immutable run ID.
 
 **Second Gate B invocation — FAILED at synthetic input shape.** With pinned `PYTHONPATH` and a 75% PyTorch allocator cap, server4 loaded all four GRPO checkpoint shards before `native_inputs` rejected the synthetic RGB: `ValueError: Expected RGB [B,256,256,3] uint8`. The recorded peak allocation was 15,576,566,272 bytes; no adapter gradient/loss/checkpoint result was recorded. The probe mistakenly constructed raw RGB from the model's internal `image_size`. The follow-up fixes the synthetic environment RGB to the audited 256×256 contract, adds a CPU shape fixture, and writes passed check records progressively so a later memory failure retains partial measurements. This is a probe fixture correction; no upstream or policy training change.
+
+**Third Gate B invocation — five measured checks passed; checkpoint comparison FAILED.** In `m2-gateb-grpo-ftm-20261201T120108Z-4031851`, progress records show native `[1,8,7]` actions/tokens, bitwise zero-FTM identity at `[1,256,2176]` fused features and native outputs, only `ftm.gamma`/`ftm.beta` trainable, `[1,56,256]` native action logits with finite masked CE `1.2781195640563965` and padded targets ignored, and nonzero finite gamma/beta gradient norms `0.3161962`/`0.08505168`. The run then compared live CUDA adapter weights directly with CPU reloaded weights using `torch.equal`, raising a device mismatch before checkpoint round-trip could be certified. Peak allocated GPU memory was 17,442,055,168 bytes. The follow-up normalizes both state dicts to CPU for equality, adds a CPU fixture, and releases loss tensors before reload inference. All prior progress records remain attached to the failed run; Gate B is still **BLOCKED**.
 
 **Gate B implementation checks.** The first new code revision `f91dc05` passed **9/9 CPU fixtures, 0 failures/skips** in the server PyTorch environment (user-provided output). Post-test review identified an inference-mode tensor used as a differentiable CE target; revision `60aa710` clones it into a regular tensor and adds a focused CPU backward fixture. The user-provided server output for that revision shows **10/10 CPU fixtures passed, 0 failures/skips (0.146 s)**. Locally, AST parsing and `git diff --check` passed; the local Python lacks NumPy/PyTorch, so runtime fixtures skip. The real-model gate remains **BLOCKED** until one bounded real-model run passes.
 
@@ -62,7 +64,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **Original development evidence transferred and checked.** The two selected R1 observation records reference `libero_goal-t00-s00-canonical.npz` and `libero_goal-t00-s00-plus-698.npz`. Their original bytes, the R1 `dataset.json` and `status.json`, and the R2-B Gate B `manifest.json` match the hashes frozen in the development snapshot as checked by the seven-test server run; four of the five individual file hash results are visible in the supplied excerpt. The repository-root `m2-dev-source-evidence-v1.tar` was 542,720 bytes locally, SHA-256 `3ea7744c640ffb2a25af59b24dcbfd861c42f0b20ecb1ee2e797fd39fcfae3b6`. The server deleted the consumed tar in commit `4d77154`; the user reports that its push subsequently succeeded. This was a case-specific transfer bundle, **not** the complete 723 MB R1 capture run or an independent final evaluation set. Future temporary tar bundles are transferred via Git at the repository root and removed after successful verification and use.
 
-**Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime, and no bounded 7B execution was performed here. The prior 13 M1 and four M2 server CPU fixtures are not real-model identity, gradient, decode, checkpoint, buffer or simulator evidence. No integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
+**Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime. The server's bounded 7B probe established five intermediate checks as recorded above but did not complete the full checkpoint/reload/buffer/memory contract. No passing integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
 
 ## Remaining implementation limits
 
@@ -70,7 +72,7 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-The tar-cleanup push, GRPO checkpoint preflight, GPU capacity snapshot, ten server CPU fixtures and pinned import check are complete. The second probe exposed a synthetic-input shape bug. After transferring the fixture correction, rerun the expanded CPU suite with CUDA disabled. A further real-model attempt requires a **new** immutable run ID; preserve prior failures rather than relabeling them:
+The tar-cleanup push, GRPO checkpoint preflight, GPU capacity snapshot, ten server CPU fixtures and pinned import check are complete. The third probe recorded five passing checks and exposed a cross-device checkpoint comparison bug. After transferring the correction, rerun the expanded CPU suite with CUDA disabled. A further real-model attempt requires a **new** immutable run ID; preserve prior failures rather than relabeling them:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
@@ -80,7 +82,7 @@ CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B - <<'PY'
 import unittest
 suite = unittest.TestLoader().discover('tests/research', pattern='test_m2_adapters.py')
 result = unittest.TextTestRunner(verbosity=2).run(suite)
-assert result.testsRun == 11 and result.wasSuccessful() and not result.skipped
+assert result.testsRun == 12 and result.wasSuccessful() and not result.skipped
 PY
 ```
 
