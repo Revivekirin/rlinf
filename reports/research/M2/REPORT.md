@@ -44,7 +44,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot does not reserve memory or establish that a differentiable 7B forward/backward will fit. No M2 GPU execution was started.
 
-**Gate B implementation checks.** The first new code revision `f91dc05` passed **9/9 CPU fixtures, 0 failures/skips** in the server PyTorch environment (user-provided output). Post-test review identified an inference-mode tensor used as a differentiable CE target; a follow-up change clones it into a regular tensor and adds a focused CPU backward fixture. That follow-up fixture is not yet server-tested. Locally, AST parsing and `git diff --check` passed; the local Python lacks NumPy/PyTorch, so runtime fixtures skip. The real-model gate remains **BLOCKED** until the follow-up CPU test and one bounded real-model run pass.
+**Gate B implementation checks.** The first new code revision `f91dc05` passed **9/9 CPU fixtures, 0 failures/skips** in the server PyTorch environment (user-provided output). Post-test review identified an inference-mode tensor used as a differentiable CE target; revision `60aa710` clones it into a regular tensor and adds a focused CPU backward fixture. The user-provided server output for that revision shows **10/10 CPU fixtures passed, 0 failures/skips (0.146 s)**. Locally, AST parsing and `git diff --check` passed; the local Python lacks NumPy/PyTorch, so runtime fixtures skip. The real-model gate remains **BLOCKED** until one bounded real-model run passes.
 
 ## Next-stage readiness audit
 
@@ -66,13 +66,16 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-The tar-cleanup push, GRPO checkpoint preflight and GPU capacity snapshot are complete. The first bounded FTM Gate B probe revision passed nine server CPU fixtures. After the inference-target fix is transferred, rerun the expanded suite with CUDA disabled. Do not start the real-model probe while the unrelated HalfCheetah GPU job shares the A5000:
+The tar-cleanup push, GRPO checkpoint preflight, GPU capacity snapshot and ten server CPU fixtures are complete. Once the unrelated HalfCheetah GPU job has ended and server4 has enough free GPU/host memory, run **one** GRPO+FTM Gate B probe using synthetic RGB. This does not train or evaluate a policy. Inspect the GPU process list first; do not run alongside another GPU job:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
+nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
 source upstream/RLinf/.venv-rlvr-libero-cu121/bin/activate
-CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover \
-  -s tests/research -p 'test_m2_adapters.py' -v
+set +e
+PYTHONDONTWRITEBYTECODE=1 python -B -m scripts.research.cli.ftm verify-integration \
+  --role grpo --checkpoint-root /nfs6/jhkim/repos/rlinf/checkpoints \
+  --run-id "m2-gateb-grpo-ftm-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ```
 
 The source-binding CPU gate is complete for the exposed development pair. Authenticate nominal RLDS timing or an aligned one-shot expert dataset, implement and run the bounded real-model Gate B integration check, and seal a genuinely unexposed Camera evaluation set. Those remain independent blockers to training and closed-loop measurement. No training or broad GPU command is executable under the current gates.
