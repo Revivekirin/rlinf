@@ -119,7 +119,7 @@ def train_adapter(args):
 
     from scripts.research.data.expert_rlds import iter_nominal_samples, iter_one_shot_samples
     from scripts.research.models.ftm import AttachedFTM, trainable_parameters as ftm_parameters
-    from scripts.research.models.fla import AttachedFLA, trainable_parameters as fla_parameters
+    from scripts.research.models.fla import AttachedFLA, frozen_target_names, trainable_parameters as fla_parameters
     from scripts.research.models.ftm_checkpoint import save_adapter, save_fla_adapter
     from scripts.research.models.supervised_oft import native_inputs, supervised_forward
 
@@ -136,6 +136,9 @@ def train_adapter(args):
             or args.grad_accum != schedule["gradient_accumulation"] or args.seed != schedule["seed"]
             or args.rank != schedule["fla_rank"] or schedule["batch_size"] != 1):
         raise ValueError("Training settings differ from the frozen M2 baseline schedule")
+    target_spec_path = args.root / schedule["fla_target_manifest"]
+    target_names = (frozen_target_names(args.root, target_spec_path, rank=args.rank)
+                    if args.adapter == "fla" else None)
 
     if args.protocol == "source_only":
         upstream, config, stats, checkpoint, dataset = nominal_preflight(args)
@@ -170,7 +173,8 @@ def train_adapter(args):
         else (AttachedFLA, fla_parameters, save_fla_adapter)
     )
     started = time.monotonic()
-    with attached_type(policy.model, **({} if args.adapter == "ftm" else {"rank": args.rank})) as attached:
+    with attached_type(policy.model, **({} if args.adapter == "ftm" else {
+            "rank": args.rank, "targets": target_names})) as attached:
         parameters = parameter_fn(policy.model)
         optimizer = torch.optim.AdamW(parameters, lr=args.lr, weight_decay=0)
         optimizer.zero_grad(set_to_none=True)
@@ -215,7 +219,8 @@ def train_adapter(args):
                     "cuda_device": torch.cuda.get_device_name(),
                     "trainable_parameters": sum(p.numel() for p in parameters),
                     "integration_evidence_sha256": sha(args.integration_evidence),
-                    "baseline_arm": args.arm, "plan_sha256": sha(args.plan)}
+                    "baseline_arm": args.arm, "plan_sha256": sha(args.plan),
+                    "fla_target_manifest_sha256": sha(target_spec_path) if target_names else None}
         metadata = save_fn(args.output, attached.module, checkpoint=checkpoint, dataset=dataset,
                            stats=stats, training=training)
     print(json.dumps({"adapter": str(args.output), "updates": updates,

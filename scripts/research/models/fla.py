@@ -1,16 +1,44 @@
 """Scoped low-rank adaptation of the audited SigLIP ViT MLP linears."""
 
 import re
+import json
+from pathlib import Path
 
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from scripts.common.integrity import sha
 
 
 SIGLIP_MLP = re.compile(r"^vision_backbone\.fused_featurizer\.blocks\.(\d+)\.mlp\.(fc[12])$")
 SIGLIP_BLOCKS = 27
 SIGLIP_WIDTH = 1152
 SIGLIP_MLP_WIDTH = 4304
+
+
+def frozen_target_names(root, manifest_path, *, rank):
+    """Authenticate the explicit RLinf-specific target list against R0 shapes."""
+    root = Path(root).resolve()
+    manifest = json.loads(Path(manifest_path).read_text())
+    if (manifest.get("schema") != 1 or manifest.get("name") != "rlinf_siglip_mlp_fla_r16"
+            or manifest.get("rank") != rank or manifest.get("alpha") != rank
+            or manifest.get("trainable_parameters") != 4713984):
+        raise ValueError("Unsupported frozen RLinf FLA target specification")
+    inventory = root / manifest["inventory_path"]
+    if sha(inventory) != manifest["inventory_sha256"]:
+        raise ValueError("R0 SigLIP target inventory changed")
+    recorded = json.loads(inventory.read_text())["modules"]["vision.fused"]["parameters"]
+    shapes = {entry["path"].removesuffix(".weight"): entry["shape"] for entry in recorded
+              if entry["path"].endswith(".weight")}
+    targets = manifest["targets"]
+    names = [entry["name"] for entry in targets]
+    if (len(names) != 54 or len(set(names)) != 54
+            or any(not SIGLIP_MLP.fullmatch(name) or shapes.get(name) != entry["weight_shape"]
+                   for name, entry in zip(names, targets))
+            or sum(rank * sum(entry["weight_shape"]) for entry in targets) != 4713984):
+        raise ValueError("FLA targets differ from the recorded R0 linear modules")
+    return tuple(sorted(names))
 
 
 def siglip_mlp_targets(model):

@@ -16,7 +16,7 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 ## Implemented
 
-- `models/fla.py` defines rank-configurable low-rank A/B updates with zero-initialized B and scoped SigLIP hooks. The R0 GRPO runtime inventory records 27 SigLIP ViT blocks; each has `mlp.fc1` `[4304,1152]` and `mlp.fc2` `[1152,4304]`. The default 54 targets yield **4,713,984** trainable scalars at rank 16, versus FTM's 4,352. Runtime path and shape checks reject a different backbone. DINOv2, projector and language model are excluded. The [original FLA paper](https://openaccess.thecvf.com/content/CVPR2026/papers/Li_VLA_Models_Are_More_Generalizable_Than_You_Think_Revisiting_Physical_CVPR_2026_paper.pdf) describes SigLIP ViT linear adaptation, but does not enumerate these exact layer paths; the fc1/fc2 selection is a **RLinf-specific INFERENCE** consistent with the parameter scale, and must be frozen as an explicit preregistration before a run. Paper results for π0.5 do not transfer numerically to OpenVLA-OFT.
+- `models/fla.py` defines rank-configurable low-rank A/B updates with zero-initialized B and scoped SigLIP hooks. The R0 GRPO runtime inventory records 27 SigLIP ViT blocks; each has `mlp.fc1` `[4304,1152]` and `mlp.fc2` `[1152,4304]`. The 54 targets yield **4,713,984** trainable scalars at rank 16, versus FTM's 4,352. The complete target paths and shapes are now frozen in `configs/research/m2_fla_siglip_mlp_r16.json` against the R0 inventory SHA-256; the runner checks this file before loading the policy. Runtime path and shape checks reject a different backbone. DINOv2, projector and language model are excluded. This baseline is named **`rlinf_siglip_mlp_fla_r16`**, not paper-faithful FLA.
 - `models/ftm.py` remains the single fused-output FTM implementation. Its attachment now rejects simultaneous FLA. Both adapters preserve the native inference method and differentiable `default_forward` by hooking the same live model.
 - `models/ftm_checkpoint.py` now supports adapter-only FLA matrices and one-shot FTM metadata, and compares live checkpoint config/statistics/upstream hashes when supplied. FLA reload verifies target names and tensor dimensions.
 - `data/expert_rlds.py` retains the source-bound nominal timing gate. It adds a one-shot manifest with hashed episode NPZ files, expert/camera/pre-action evidence references, task/demo/state/camera identities, calibrated camera geometry, partition checks, native RGB/action/state shapes, action-statistics hash, eight-step chunks and terminal masks. Same-state renderings may coexist in one partition; cross-partition state/trajectory leakage and unseen-camera identity/geometry overlap are rejected. The supplied provenance identities still require external authentication.
@@ -35,7 +35,21 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **CPU results.** The prior 13 M1 fixtures passed on server4 with CUDA disabled (4 action, 3 RLDS, 6 FTM; no failures/skips). On this local checkout, four action tests, three RLDS gate tests and the pinned upstream hash test passed: **8 passed, 0 failed, 9 skipped** across the selected 17 tests. Five M1 PyTorch fixtures and four new M2 fixtures (one-shot manifest/chunk mask; FLA identity/gradients/checkpoint; adapter closed-loop scope; episode batch resume and seal) were skipped locally because this Python lacks NumPy/PyTorch. Syntax compilation and `git diff --check` passed. The new M2 PyTorch/NumPy tests require the server CPU environment; no real-model or GPU test was run.
 
-**Server M2 CPU follow-up.** The user ran all four new fixtures with CUDA disabled: FLA identity/gradients/checkpoint, one-shot chunk/mask, and batch resume/seal passed; adapter closed-loop scope failed because its test double called `.numpy()` on an already NumPy action array. The fixture now asserts the native preparation input shape/type and returns a NumPy copy. The corrected fixture has not yet been rerun on the server, so M2 CPU status remains **3 passed, 1 pending recheck**; no real-model inference result is implied.
+**Server M2 CPU follow-up, verified from user-provided server output.** After updating the checkout to `77231c1`, the user reran all four new fixtures with CUDA disabled: adapter closed-loop scope and native action preparation, FLA identity/gradients/checkpoint, episode batch resume/seal, and one-shot chunk/mask **all passed (4 passed, 0 failed, 0 skipped; 0.136 s)**. The earlier test-double error is resolved. These are lightweight CPU fixtures, not real-model inference.
+
+**Current next-stage local checks.** The new development-manifest provenance test passed. The other five M2 fixtures, including the newly frozen FLA target-list check, were skipped locally because this Python has no NumPy/PyTorch. AST/JSON validation and `git diff --check` passed. The extended six-test M2 suite needs a server CPU rerun; the earlier four-pass server result does not cover the two new checks.
+
+## Next-stage readiness audit
+
+**FLA target equivalence — VERIFIED scope, BLOCKED exact paper mapping.** The [CVPR paper §3.4](https://openaccess.thecvf.com/content/CVPR2026/papers/Li_VLA_Models_Are_More_Generalizable_Than_You_Think_Revisiting_Physical_CVPR_2026_paper.pdf) says LoRA is applied to linear layers inside the SigLIP ViT. Its [supplement](https://openaccess.thecvf.com/content/CVPR2026/supplemental/Li_VLA_Models_Are_CVPR_2026_supplemental.pdf) says 27 ViT layers and reports rank-16 ablations, but neither source specifies whether attention `qkv`/`proj`, feed-forward `fc1`/`fc2`, or both are targeted. No author implementation mapping was verified. Similarity between the paper's rounded 4.7M and RLinf's exact 4,713,984 parameters is insufficient evidence of identical target modules. Current FLA remains the explicitly frozen **RLinf-specific MLP-only** baseline. The paper uses π0.5 and a different visual/action architecture; its hyperparameters and success rates are not RLinf measurements.
+
+**Data readiness — both protocols BLOCKED.** Source-only Goal/Spatial/LIBERO-10 RLDS shard inventories were matched on server, but the pinned TFRecord producer and `image[t]`/`action[t]` pre-action timing remain unauthenticated. The [official LIBERO-PLUS LeRobot metadata](https://huggingface.co/datasets/Sylvest/libero_plus_lerobot/blob/main/meta/info.json) identifies 14,347 episodes, 40 tasks, front/wrist RGB videos at 256×256, 8D observation state and 7D action; its [episode metadata](https://huggingface.co/datasets/Sylvest/libero_plus_lerobot/raw/main/meta/episodes.jsonl) gives task and length but no camera pose, flattened simulator state or state/action provenance. This establishes that an action-labeled candidate distribution exists, **not** a verified one-shot camera trajectory aligned to an evaluation state. The [official PLUS RLDS archive](https://huggingface.co/datasets/Sylvest/libero_plus_rlds/tree/main) and [four-suite archives](https://huggingface.co/datasets/Sylvest/libero_plus_data_4suite/tree/main) are large published distributions; their compressed payload schema and producer links have not been authenticated, and none was downloaded. Local pinned PLUS code `scripts/create_dataset.py` records `obs = env.step(action)` while retaining `actions[j]` and `states[j]`; its output would pair a post-action image with that action unless corrected. This source inspection does not prove the hosted archives were built by that exact script. Neither protocol can be selected for training yet.
+
+**Exposure audit — VERIFIED local records; final independence BLOCKED.** Manifest-only inspection, without reading evaluation outcomes, found 80 pilot Camera variants and 161 held-out Camera variants with no variant-ID overlap. R1 records nine shifted Camera variants across nine physical state IDs (`s00`–`s02`). R2-B Gate B reuses one R1 state. R2-B independent Gate C/D plans use six held-out Camera variant IDs (`goal:700,732`, `object:654,672`, `spatial:621,684`) and 12 state IDs (`s03`–`s04`). R2-A and later R1 analyses reference the existing R1 captures. Thus 155 held-out Camera variant IDs remain **candidates**, not certified unexposed state/camera cases: the held-out manifest contains variant IDs but no physical-state or realized camera-pose assignment, and completeness of external/server exposure records is unverified.
+
+**Development manifest — IMPLEMENTED, not final evaluation.** `configs/research/m2_dev_gateb_grpo_v1.json` is the tracked source snapshot, materialized locally as `outputs/research/M2/m2-dev-gateb-grpo-v1/manifest.json` with SHA-256 seal `c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce`. The output path is ignored by Git; materialize it independently on the server from the tracked snapshot before using it. It contains one previously exposed GRPO nominal/Camera pair, exact R1 observation state and camera geometry, horizon 32, seed 3101, checkpoint identity and hashes of the R1/R2-B source manifests. It was selected from case manifests without opening outcome files. The existing M2 batch runner now rechecks these source hashes and case identities on resume. This is suitable only for engineering development; no new final set was sealed.
+
+**Real-model integration — BLOCKED.** The local workspace has no usable CUDA/PyTorch checkpoint runtime, and no bounded 7B execution was performed here. The prior 13 M1 and four M2 server CPU fixtures are not real-model identity, gradient, decode, checkpoint, buffer or simulator evidence. No integration record was manufactured. Gate B remains closed, so Gate C/D/E, training and closed-loop measurement remain blocked.
 
 ## Remaining implementation limits
 
@@ -43,7 +57,7 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-Run only the new lightweight CPU tests on the existing PyTorch/NumPy-enabled server checkout after copying these changes there:
+After syncing these changes, run the extended lightweight CPU tests on the existing server environment. The new target-list and development-manifest checks have **not** yet run there:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
@@ -52,4 +66,27 @@ CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover
   -s tests/research -p 'test_m2_adapters.py' -v
 ```
 
-Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited, sealed M2 evaluation manifest. No training or GPU command is executable under the current gates.
+To materialize the already frozen **development-only** pair on the server, without overwriting existing results:
+
+```bash
+cd /nfs6/jhkim/repos/rlinf
+python -B - <<'PY'
+import hashlib, json
+from pathlib import Path
+source = Path('configs/research/m2_dev_gateb_grpo_v1.json')
+out = Path('outputs/research/M2/m2-dev-gateb-grpo-v1')
+payload = source.read_bytes()
+digest = hashlib.sha256(payload).hexdigest()
+if out.exists():
+    assert (out / 'manifest.json').read_bytes() == payload
+    assert json.loads((out / 'manifest-seal.json').read_text())['sha256'] == digest
+else:
+    out.mkdir(parents=True)
+    (out / 'manifest.json').write_bytes(payload)
+    (out / 'manifest-seal.json').write_text(json.dumps({'sha256': digest}, indent=2) + '\n')
+    (out / 'episodes').mkdir()
+print('development manifest:', out, digest)
+PY
+```
+
+Then authenticate the pinned RLDS producer/build timing or obtain independently aligned expert trajectories, and prepare an exposure-audited final M2 evaluation manifest. No training or GPU command is executable under the current gates.

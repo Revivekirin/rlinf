@@ -1,0 +1,536 @@
+{
+  "schema": 1,
+  "protocol": "development_diagnostic",
+  "exposure": "R1/R2B Gate B cases; prior outcomes exposed; never final evaluation",
+  "role": "grpo",
+  "checkpoint": {
+    "repo_id": "RLinf/RLinf-OpenVLAOFT-LIBERO-130",
+    "revision": "473954241c8148bc9a1bf9ed547a74523e4a7d41",
+    "file_hashes": {
+      ".gitattributes": "3ab5d2f6dadefe898f65bc7f7f9846dfcf6b08c6",
+      "README.md": "28a1e701bb7b080bfcc2d15b7c5e62c33c5913d0",
+      "config.json": "46c305501ba5382a18365f3ece50af43a16e9418",
+      "configuration_prismatic.py": "c2625753c4da1a6ef274a02645d4086bc7a7fb2b",
+      "dataset_statistics.json": "dbfd87618b0287c153169913e854e58b493587ec",
+      "generation_config.json": "2cefc1e51e6ccfe846d2b509ced403df73a8efe2",
+      "logo.svg": "76e8753672ef39ec5e111bbfb8181b6dc4a3ec0f",
+      "model-00001-of-00004.safetensors": "6403b3de54dd815fd33ab46a082dd34a496e78d72876cf1a063b2cdbdcd03c81",
+      "model-00002-of-00004.safetensors": "45893a45677216bf9481f38c4aa51b5679142a6fe484cc6552bc58ec2b9490df",
+      "model-00003-of-00004.safetensors": "8c91fe55cb1a33a31fb0dad4c17acdcba7e219e75df78a0c5820063a193bea51",
+      "model-00004-of-00004.safetensors": "f60c3c43d82fda8d0afaf20fa011e6265e5649b13071793943527c05bdecc2da",
+      "model.safetensors.index.json": "7c915edfeae5178c94eca4f3a4f697df9355f97c",
+      "modeling_prismatic.py": "19ddca82714f7f6ec5f64d1e48b3c9ed9096c4b9",
+      "overview.png": "c47aada3c449b61a645b0f0c549b1bfaf7e3a614823844aabaf8e46a7df46e97",
+      "preprocessor_config.json": "92975ace548590d24f65f497d7610af3b92b4dcd",
+      "processing_prismatic.py": "3f2daaf82c3b8946fe57596f656f14a031eaef93",
+      "processor_config.json": "f892f8a8f53e2f3603a7cf86043a1add317c1787",
+      "special_tokens_map.json": "ab75c8e0a22550f0667501a0c52758f071a9efd8",
+      "tensorboard-success_once.png": "090399034bedc9e6838118f3f4f5fe9f02b59e5d5a15bc916a4356a39f8a5f35",
+      "tokenizer.json": "591f1fc6ff695d967513100f707e66d5bf731414",
+      "tokenizer.model": "9e556afd44213b6bd1be2b850ebbbd98f5481437a8021afaf58ee7fb1818d347",
+      "tokenizer_config.json": "d39defd338dee423ae0a71abfd7ea69a44fb1e52"
+    }
+  },
+  "adapter_directory": null,
+  "adapter_metadata_sha256": null,
+  "case_source_manifest": "outputs/research/R2B/r2b-gate-b-local-20261130/manifest.json",
+  "case_source_manifest_sha256": "21cffa1da2a682d77acd6735c129c82b98d257c3d590466830e8ad332fe74fa1",
+  "r1_dataset_sha256": "44813cb66993289e1a3f96757f2fab6da9ddbfd54a0f3b344e9bfb351df47e9d",
+  "r1_status_sha256": "de16b81acd0747d380d379277b274485678ee0f6bd7fbfa7bac4a26cdbaa8175",
+  "cases": {
+    "22acad29c0d9b1ac9e882f6d826adf012f51cd005854897e0172f39399dac698": {
+      "pair_id": "libero_goal-t00-s00-plus-698",
+      "view": "id",
+      "observation": {
+        "observation_id": "libero_goal-t00-s00-canonical",
+        "state_id": "libero_goal-t00-s00",
+        "camera_id": "canonical",
+        "task": {
+          "suite": "libero_goal",
+          "original_id": 0,
+          "name": "open_the_middle_drawer_of_the_cabinet"
+        },
+        "trial": 0,
+        "language": "open the middle layer of the drawer",
+        "camera": {
+          "position_m": [
+            0.6586,
+            0.0,
+            1.6104
+          ],
+          "rotation_world_from_camera": [
+            [
+              0.0,
+              -0.628348474670437,
+              0.7779319985572871
+            ],
+            [
+              0.9999999999999999,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.7779319985572871,
+              0.628348474670437
+            ]
+          ],
+          "fovy_deg": 45.0,
+          "focal_px": 309.01933598375615,
+          "principal_point_px": [
+            128,
+            128
+          ],
+          "calibration_convention": "MuJoCo camera axes; centered square sensor"
+        },
+        "variant": null,
+        "model_sha256": "2f47ff3f236277a628792ee3278b04ffa3f01617c2e1c37422f6f136895d63b6",
+        "controller": {
+          "name": "OSC_POSE",
+          "config": {
+            "type": "OSC_POSE",
+            "input_max": 1,
+            "input_min": -1,
+            "output_max": [
+              0.05,
+              0.05,
+              0.05,
+              0.5,
+              0.5,
+              0.5
+            ],
+            "output_min": [
+              -0.05,
+              -0.05,
+              -0.05,
+              -0.5,
+              -0.5,
+              -0.5
+            ],
+            "kp": 150,
+            "damping_ratio": 1,
+            "impedance_mode": "fixed",
+            "kp_limits": [
+              0,
+              300
+            ],
+            "damping_ratio_limits": [
+              0,
+              10
+            ],
+            "position_limits": null,
+            "orientation_limits": null,
+            "uncouple_pos_ori": true,
+            "control_delta": true,
+            "interpolation": null,
+            "ramp_ratio": 0.2
+          },
+          "frequency_hz": 20,
+          "ordering": [
+            "dx",
+            "dy",
+            "dz",
+            "dax",
+            "day",
+            "daz",
+            "gripper"
+          ]
+        },
+        "source": {
+          "bddl": "bddl_files/libero_goal/open_the_middle_drawer_of_the_cabinet.bddl",
+          "init": "init_files/libero_goal/open_the_middle_drawer_of_the_cabinet.pruned_init",
+          "bddl_sha256": "832ab48ec476807c767e8985666e295700f92d1f8daeae1c34eee1e75293769b",
+          "init_sha256": "977efe1216bee72bb4e9fa9ec4be1bcfe37fb00ece815eac117feba019b34b9f",
+          "selected_init_sha256": "d6c63e412b1e8101bbf673f138284137f97e19abc3ff8467897c56c426d824f4",
+          "settling_steps": 15,
+          "seed": 0
+        },
+        "data": {
+          "file": "libero_goal-t00-s00-canonical.npz",
+          "sha256": "f86b0cf028248b08d392ccb4042cb14fb74cf2bac7162e993a86958ec4c2f6e6",
+          "arrays": {
+            "state_flat": {
+              "sha256": "afb6ad7b46e9a59b964ac2dd4928b35be9fad98b9486c44cd4de222f2ee43cf5",
+              "shape": [
+                79
+              ],
+              "dtype": "float64"
+            },
+            "state_xpos": {
+              "sha256": "e9fd2a75930d173e70c56253a0804100d0282366060957796e0b8ffc0218388e",
+              "shape": [
+                38,
+                3
+              ],
+              "dtype": "float64"
+            },
+            "state_xquat": {
+              "sha256": "d77242916200b8235e670592edada9129b9caaf07e47d0ded3d75e682aa8cc07",
+              "shape": [
+                38,
+                4
+              ],
+              "dtype": "float64"
+            },
+            "state_time": {
+              "sha256": "f2a2eb43d1cf6e773e244c614c0267db695f82a0914d6b7018fd8cdb4d834dfe",
+              "shape": [],
+              "dtype": "float64"
+            },
+            "state_qpos": {
+              "sha256": "aa3d74b6dee45d2b6a605852aa89c8b83c246b7c076970be9b87eb6196492ac2",
+              "shape": [
+                41
+              ],
+              "dtype": "float64"
+            },
+            "state_qvel": {
+              "sha256": "e108e6e40e2fc13315fc87237bea5bbb98574878faeac050e5ea0da3c11604bf",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_act": {
+              "sha256": "38e8cefffb0bde4c12f41699d9f6534d0c3d6dc90e07502a9c803e3e38381af3",
+              "shape": [
+                0
+              ],
+              "dtype": "float64"
+            },
+            "state_ctrl": {
+              "sha256": "a07b3dbff47215c34efffc745a3af6a4197ab3170ce9ab42937cc60abd411618",
+              "shape": [
+                9
+              ],
+              "dtype": "float64"
+            },
+            "state_mocap_pos": {
+              "sha256": "e6e09ef728a8c1dc913ab6e3d6af50b8fede44260ddefbc2969efcd3e894f91a",
+              "shape": [
+                0,
+                3
+              ],
+              "dtype": "float64"
+            },
+            "state_mocap_quat": {
+              "sha256": "a88de541bdbaa65d98afeb29f5267ac75682e88f740f7d20e93a6c3afa27ae53",
+              "shape": [
+                0,
+                4
+              ],
+              "dtype": "float64"
+            },
+            "state_qfrc_applied": {
+              "sha256": "2c991fc858bf3bde62a8ae46271af062cba02da0ac0571dbd969d86bfb3187dd",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_xfrc_applied": {
+              "sha256": "1a9cb48b2f742e8142e22f7b140aec80306bb89419f355e2991a53e5aee44309",
+              "shape": [
+                38,
+                6
+              ],
+              "dtype": "float64"
+            },
+            "state_qacc_warmstart": {
+              "sha256": "cb21616c9679482d23eb23b984c16e595f60e35731ae83eadb89c15069d2c696",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_eq_active": {
+              "sha256": "09370615e66f38ce00965c2beade888d8e2a58bdc6657bb2ee0adeeaa8e07d26",
+              "shape": [
+                0
+              ],
+              "dtype": "uint8"
+            },
+            "main_image_policy": {
+              "sha256": "dccefc62b90714749bfa217dd35ce0ce34b43a439777d4b7e88b4e324469f33b",
+              "shape": [
+                256,
+                256,
+                3
+              ],
+              "dtype": "uint8"
+            },
+            "proprio_policy": {
+              "sha256": "a7552ae6ae51acb12674f7ab709f0ff7db55d92722da5ddd881314f148e2e6c0",
+              "shape": [
+                8
+              ],
+              "dtype": "float64"
+            }
+          }
+        }
+      },
+      "condition": {
+        "policy": "grpo",
+        "group": null,
+        "alpha": null,
+        "label": "grpo"
+      },
+      "pair_severity": 4,
+      "seed": 3101,
+      "horizon": 32
+    },
+    "2b2d805a0eaad254c25ec5a18f5e286058c2e831ad6477f7f2278f6ebd772f2f": {
+      "pair_id": "libero_goal-t00-s00-plus-698",
+      "view": "ood",
+      "observation": {
+        "observation_id": "libero_goal-t00-s00-plus-698",
+        "state_id": "libero_goal-t00-s00",
+        "camera_id": "plus-698",
+        "task": {
+          "suite": "libero_goal",
+          "original_id": 0,
+          "name": "open_the_middle_drawer_of_the_cabinet"
+        },
+        "trial": 0,
+        "language": "open the middle layer of the drawer",
+        "camera": {
+          "position_m": [
+            0.4263,
+            0.0074,
+            1.7532
+          ],
+          "rotation_world_from_camera": [
+            [
+              -0.017395533722596557,
+              -0.8080395940949141,
+              0.5888713015434122
+            ],
+            [
+              0.9998486861467013,
+              -0.014067088900943492,
+              0.010233367997301068
+            ],
+            [
+              1.4738427262461773e-05,
+              0.5889602120557715,
+              0.8081620310296689
+            ]
+          ],
+          "fovy_deg": 45.0,
+          "focal_px": 309.01933598375615,
+          "principal_point_px": [
+            128,
+            128
+          ],
+          "calibration_convention": "MuJoCo camera axes; centered square sensor"
+        },
+        "variant": {
+          "id": 698,
+          "name": "open_the_middle_drawer_of_the_cabinet_view_1_15_100_0_0_initstate_0",
+          "category": "Camera Viewpoints",
+          "difficulty_level": 4,
+          "parameters": [
+            1,
+            15,
+            100,
+            0,
+            0
+          ]
+        },
+        "model_sha256": "2f47ff3f236277a628792ee3278b04ffa3f01617c2e1c37422f6f136895d63b6",
+        "controller": {
+          "name": "OSC_POSE",
+          "config": {
+            "type": "OSC_POSE",
+            "input_max": 1,
+            "input_min": -1,
+            "output_max": [
+              0.05,
+              0.05,
+              0.05,
+              0.5,
+              0.5,
+              0.5
+            ],
+            "output_min": [
+              -0.05,
+              -0.05,
+              -0.05,
+              -0.5,
+              -0.5,
+              -0.5
+            ],
+            "kp": 150,
+            "damping_ratio": 1,
+            "impedance_mode": "fixed",
+            "kp_limits": [
+              0,
+              300
+            ],
+            "damping_ratio_limits": [
+              0,
+              10
+            ],
+            "position_limits": null,
+            "orientation_limits": null,
+            "uncouple_pos_ori": true,
+            "control_delta": true,
+            "interpolation": null,
+            "ramp_ratio": 0.2
+          },
+          "frequency_hz": 20,
+          "ordering": [
+            "dx",
+            "dy",
+            "dz",
+            "dax",
+            "day",
+            "daz",
+            "gripper"
+          ]
+        },
+        "source": {
+          "bddl": "bddl_files/libero_goal/open_the_middle_drawer_of_the_cabinet.bddl",
+          "init": "init_files/libero_goal/open_the_middle_drawer_of_the_cabinet.pruned_init",
+          "bddl_sha256": "832ab48ec476807c767e8985666e295700f92d1f8daeae1c34eee1e75293769b",
+          "init_sha256": "977efe1216bee72bb4e9fa9ec4be1bcfe37fb00ece815eac117feba019b34b9f",
+          "selected_init_sha256": "d6c63e412b1e8101bbf673f138284137f97e19abc3ff8467897c56c426d824f4",
+          "settling_steps": 15,
+          "seed": 0
+        },
+        "data": {
+          "file": "libero_goal-t00-s00-plus-698.npz",
+          "sha256": "8fe4da581939e90b48563971525bdddebdd89866cfff55366ba90a870ceadacf",
+          "arrays": {
+            "state_flat": {
+              "sha256": "afb6ad7b46e9a59b964ac2dd4928b35be9fad98b9486c44cd4de222f2ee43cf5",
+              "shape": [
+                79
+              ],
+              "dtype": "float64"
+            },
+            "state_xpos": {
+              "sha256": "e9fd2a75930d173e70c56253a0804100d0282366060957796e0b8ffc0218388e",
+              "shape": [
+                38,
+                3
+              ],
+              "dtype": "float64"
+            },
+            "state_xquat": {
+              "sha256": "d77242916200b8235e670592edada9129b9caaf07e47d0ded3d75e682aa8cc07",
+              "shape": [
+                38,
+                4
+              ],
+              "dtype": "float64"
+            },
+            "state_time": {
+              "sha256": "f2a2eb43d1cf6e773e244c614c0267db695f82a0914d6b7018fd8cdb4d834dfe",
+              "shape": [],
+              "dtype": "float64"
+            },
+            "state_qpos": {
+              "sha256": "aa3d74b6dee45d2b6a605852aa89c8b83c246b7c076970be9b87eb6196492ac2",
+              "shape": [
+                41
+              ],
+              "dtype": "float64"
+            },
+            "state_qvel": {
+              "sha256": "e108e6e40e2fc13315fc87237bea5bbb98574878faeac050e5ea0da3c11604bf",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_act": {
+              "sha256": "38e8cefffb0bde4c12f41699d9f6534d0c3d6dc90e07502a9c803e3e38381af3",
+              "shape": [
+                0
+              ],
+              "dtype": "float64"
+            },
+            "state_ctrl": {
+              "sha256": "a07b3dbff47215c34efffc745a3af6a4197ab3170ce9ab42937cc60abd411618",
+              "shape": [
+                9
+              ],
+              "dtype": "float64"
+            },
+            "state_mocap_pos": {
+              "sha256": "e6e09ef728a8c1dc913ab6e3d6af50b8fede44260ddefbc2969efcd3e894f91a",
+              "shape": [
+                0,
+                3
+              ],
+              "dtype": "float64"
+            },
+            "state_mocap_quat": {
+              "sha256": "a88de541bdbaa65d98afeb29f5267ac75682e88f740f7d20e93a6c3afa27ae53",
+              "shape": [
+                0,
+                4
+              ],
+              "dtype": "float64"
+            },
+            "state_qfrc_applied": {
+              "sha256": "2c991fc858bf3bde62a8ae46271af062cba02da0ac0571dbd969d86bfb3187dd",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_xfrc_applied": {
+              "sha256": "1a9cb48b2f742e8142e22f7b140aec80306bb89419f355e2991a53e5aee44309",
+              "shape": [
+                38,
+                6
+              ],
+              "dtype": "float64"
+            },
+            "state_qacc_warmstart": {
+              "sha256": "cb21616c9679482d23eb23b984c16e595f60e35731ae83eadb89c15069d2c696",
+              "shape": [
+                37
+              ],
+              "dtype": "float64"
+            },
+            "state_eq_active": {
+              "sha256": "09370615e66f38ce00965c2beade888d8e2a58bdc6657bb2ee0adeeaa8e07d26",
+              "shape": [
+                0
+              ],
+              "dtype": "uint8"
+            },
+            "main_image_policy": {
+              "sha256": "65bb7304b2269d30d2734b52c18c75db216e3f9354f9c5dfc6c9fc27dde535de",
+              "shape": [
+                256,
+                256,
+                3
+              ],
+              "dtype": "uint8"
+            },
+            "proprio_policy": {
+              "sha256": "a7552ae6ae51acb12674f7ab709f0ff7db55d92722da5ddd881314f148e2e6c0",
+              "shape": [
+                8
+              ],
+              "dtype": "float64"
+            }
+          }
+        }
+      },
+      "condition": {
+        "policy": "grpo",
+        "group": null,
+        "alpha": null,
+        "label": "grpo"
+      },
+      "pair_severity": 4,
+      "seed": 3101,
+      "horizon": 32
+    }
+  }
+}

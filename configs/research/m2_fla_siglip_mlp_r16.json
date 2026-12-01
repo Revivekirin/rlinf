@@ -1,0 +1,390 @@
+{
+  "schema": 1,
+  "name": "rlinf_siglip_mlp_fla_r16",
+  "classification": "RLinf-specific; published FLA exact projection list unresolved",
+  "rank": 16,
+  "alpha": 16,
+  "trainable_parameters": 4713984,
+  "inventory_path": "outputs/research/R0/r0-1-20261127T050947Z-3098626/grpo-modules.json",
+  "inventory_sha256": "c21422df1902b1a280d02d5dc494ef2824256e94464b55506d42d47d66c5006a",
+  "targets": [
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.0.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.0.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.1.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.1.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.2.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.2.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.3.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.3.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.4.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.4.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.5.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.5.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.6.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.6.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.7.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.7.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.8.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.8.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.9.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.9.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.10.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.10.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.11.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.11.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.12.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.12.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.13.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.13.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.14.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.14.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.15.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.15.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.16.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.16.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.17.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.17.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.18.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.18.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.19.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.19.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.20.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.20.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.21.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.21.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.22.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.22.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.23.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.23.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.24.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.24.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.25.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.25.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.26.mlp.fc1",
+      "weight_shape": [
+        4304,
+        1152
+      ]
+    },
+    {
+      "name": "vision_backbone.fused_featurizer.blocks.26.mlp.fc2",
+      "weight_shape": [
+        1152,
+        4304
+      ]
+    }
+  ]
+}

@@ -13,7 +13,7 @@
     "max_updates": 1000,
     "seed": 3101,
     "fla_rank": 16,
-    "fla_targets": "vision_backbone.fused_featurizer.blocks.{0..26}.mlp.{fc1,fc2}"
+    "fla_target_manifest": "configs/research/m2_fla_siglip_mlp_r16.json"
   },
   "arms": {
     "B0": {"role": "sft", "adapter": null, "protocol": null},

@@ -24,12 +24,34 @@ except ImportError:
     torch = nn = None
 
 if torch is not None:
-    from scripts.research.models.fla import AttachedFLA, trainable_parameters
+    from scripts.research.models.fla import AttachedFLA, frozen_target_names, trainable_parameters
     from scripts.research.models.ftm_checkpoint import load_fla_adapter, save_fla_adapter
 
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class M2ManifestTests(unittest.TestCase):
+    def test_development_cases_are_source_bound_and_exposed(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = json.loads((root / "configs/research/m2_dev_gateb_grpo_v1.json").read_text())
+        self.assertEqual(manifest["protocol"], "development_diagnostic")
+        self.assertIn("never final evaluation", manifest["exposure"])
+        self.assertEqual(len(manifest["cases"]), 2)
+        source_path = root / manifest["case_source_manifest"]
+        self.assertEqual(digest(source_path), manifest["case_source_manifest_sha256"])
+        source = json.loads(source_path.read_text())
+        r1 = root / "outputs/research/R1" / source["r1"]
+        self.assertEqual(digest(r1 / "dataset.json"), manifest["r1_dataset_sha256"])
+        self.assertEqual(digest(r1 / "status.json"), manifest["r1_status_sha256"])
+        self.assertEqual(manifest["checkpoint"], source["selection"]["checkpoints"]["grpo"])
+        self.assertEqual({case["view"] for case in manifest["cases"].values()}, {"id", "ood"})
+        for key, case in manifest["cases"].items():
+            self.assertEqual(hashlib.sha256(json.dumps(case, sort_keys=True, allow_nan=False).encode()).hexdigest(), key)
+            self.assertIn(case, source["cases"].values())
+            self.assertIn("camera", case["observation"])
+            self.assertEqual(case["horizon"], 32)
 
 
 @unittest.skipIf(np is None, "NumPy unavailable in local CPU environment")
@@ -75,6 +97,19 @@ class OneShotContractTests(unittest.TestCase):
 
 @unittest.skipIf(torch is None, "PyTorch unavailable in local CPU environment")
 class FLATests(unittest.TestCase):
+    def test_frozen_siglip_target_manifest_matches_r0_inventory(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / "configs/research/m2_fla_siglip_mlp_r16.json"
+        names = frozen_target_names(root, path, rank=16)
+        self.assertEqual(len(names), 54)
+        with TemporaryDirectory() as temp:
+            altered = json.loads(path.read_text())
+            altered["targets"][0]["weight_shape"] = [4303, 1152]
+            changed = Path(temp) / "targets.json"
+            changed.write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):
+                frozen_target_names(root, changed, rank=16)
+
     def test_identity_gradients_scoped_cleanup_and_checkpoint(self):
         class Policy(nn.Module):
             def __init__(self):

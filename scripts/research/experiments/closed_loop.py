@@ -90,6 +90,19 @@ def run_m2_adapter_episodes(out, manifest, open_case, policy, *, max_units):
             or manifest.get("role") not in {"sft", "grpo"}
             or not isinstance(manifest.get("checkpoint"), dict)):
         raise ValueError("M2 cases or checkpoint identity are not sealed")
+    if manifest.get("protocol") == "development_diagnostic":
+        root = out.parents[3]
+        source_path = root / manifest["case_source_manifest"]
+        source = read_json(source_path)
+        r1 = root / "outputs/research/R1" / source["r1"]
+        source_cases = list(source["cases"].values())
+        if (sha(source_path) != manifest.get("case_source_manifest_sha256")
+                or sha(r1 / "dataset.json") != manifest.get("r1_dataset_sha256")
+                or sha(r1 / "status.json") != manifest.get("r1_status_sha256")
+                or any(case not in source_cases for case in cases.values())
+                or manifest["checkpoint"] != source["selection"]["checkpoints"][manifest["role"]]
+                or manifest.get("exposure") != "R1/R2B Gate B cases; prior outcomes exposed; never final evaluation"):
+            raise ValueError("M2 development cases differ from their sealed R1/R2B source")
     adapter_directory = manifest.get("adapter_directory")
     if adapter_directory is not None:
         metadata_path = Path(adapter_directory) / "metadata.json"
@@ -100,6 +113,7 @@ def run_m2_adapter_episodes(out, manifest, open_case, policy, *, max_units):
             raise ValueError("M2 resume changes the frozen manifest")
         if read_json(out / "manifest-seal.json")["sha256"] != sha(out / "manifest.json"):
             raise ValueError("M2 manifest seal changed")
+        (out / "episodes").mkdir(exist_ok=True)
     else:
         out.mkdir(parents=True, exist_ok=False)
         write_json(out / "manifest.json", manifest)
