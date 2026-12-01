@@ -17,9 +17,9 @@ CHECKS = ("zero_identity", "attachment_cleanup", "base_unchanged", "adapter_grad
           "buffers_and_modes", "memory_recorded")
 
 
-def _observation(config):
-    height, width = config["image_size"]
-    return {"main_images": torch.zeros(1, height, width, 3, dtype=torch.uint8),
+def _observation():
+    """Use the native 256-square environment RGB before model preprocessing."""
+    return {"main_images": torch.zeros(1, 256, 256, 3, dtype=torch.uint8),
             "states": torch.zeros(1, 8),
             "task_descriptions": ["pick up the object"]}
 
@@ -35,7 +35,7 @@ def _training_targets(inference_tokens, device):
     return inference_tokens.reshape(1, 56).to(device=device, dtype=torch.long).clone()
 
 
-def probe_ftm(policy, config, checkpoint, stats, out):
+def probe_ftm(policy, checkpoint, stats, out):
     """Measure all Gate B contracts on one synthetic input, without an optimizer step."""
     model = policy.model
     if not torch.cuda.is_available() or next(model.parameters()).device.type != "cuda":
@@ -44,18 +44,22 @@ def probe_ftm(policy, config, checkpoint, stats, out):
         raise FileExistsError(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.cuda.reset_peak_memory_stats()
-    observation = _observation(config)
+    observation = _observation()
     base_parameters = tuple(model.parameters())
     parameter_flags = tuple(p.requires_grad for p in base_parameters)
     base_buffers = tuple(model.buffers())
     module_modes = tuple(part.training for part in model.modules())
     hook_ids = tuple(model.vision_backbone._forward_hooks)
     records = {}
+    progress_count = 0
 
     def checked(name, condition, **details):
+        nonlocal progress_count
         if not bool(condition):
             raise AssertionError(f"Gate B check failed: {name}: {details}")
         records[name] = {**records.get(name, {}), "passed": True, **details}
+        write_json(out / f"progress-{progress_count:02d}-{name}.json", records[name])
+        progress_count += 1
 
     features = {}
     handle = model.vision_backbone.register_forward_hook(

@@ -28,7 +28,8 @@ if torch is not None:
     from scripts.research.models.ftm import FeatureTokenModulation
     from scripts.research.models.ftm_checkpoint import (load_adapter, load_fla_adapter,
                                                         save_adapter, save_fla_adapter)
-    from scripts.research.models.ftm_integration import _same_prediction, _training_targets
+    from scripts.research.models.ftm_integration import (_observation, _same_prediction,
+                                                          _training_targets)
 
 
 def digest(path):
@@ -37,6 +38,12 @@ def digest(path):
 
 @unittest.skipUnless(torch is not None, "PyTorch is unavailable in local CPU environment")
 class FTMIntegrationContractsTest(unittest.TestCase):
+    def test_probe_uses_native_raw_rgb_shape(self):
+        observation = _observation()
+        self.assertEqual(tuple(observation["main_images"].shape), (1, 256, 256, 3))
+        self.assertEqual(observation["main_images"].dtype, torch.uint8)
+        self.assertEqual(tuple(observation["states"].shape), (1, 8))
+
     def test_probe_checkpoint_is_explicitly_synthetic_and_round_trips(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp) / "adapter"

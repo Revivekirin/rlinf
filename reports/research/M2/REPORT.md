@@ -44,6 +44,10 @@ SFT and GRPO adapters start independently from their respective frozen checkpoin
 
 **GPU capacity snapshot — VERIFIED from user-provided server output.** server4 reports one RTX A5000 with 24,564 MiB total and 22,552 MiB free at the time of the query. The user also reports a concurrent HalfCheetah control process on the node. This snapshot does not reserve memory or establish that a differentiable 7B forward/backward will fit. No M2 GPU execution was started.
 
+**First Gate B invocation — FAILED before model load.** The user attempted one capped probe in `m2-gateb-grpo-ftm-20261201T115429Z-4031851` while 22,472 MiB was free. `status.json` reports `AuditBlocked: Native environment unavailable: No module named 'rlinf'` and `peak_allocated_bytes: 0`. No identity, gradient, loss or decode result was obtained. A subsequent CUDA-disabled import with `PYTHONPATH` pointed to the pinned NFS6 checkout printed `PINNED_IMPORT_OK` after exact source-path assertions. TensorFlow/protobuf stderr messages did not stop the import. The original failed run remains unchanged; retry requires a new immutable run ID.
+
+**Second Gate B invocation — FAILED at synthetic input shape.** With pinned `PYTHONPATH` and a 75% PyTorch allocator cap, server4 loaded all four GRPO checkpoint shards before `native_inputs` rejected the synthetic RGB: `ValueError: Expected RGB [B,256,256,3] uint8`. The recorded peak allocation was 15,576,566,272 bytes; no adapter gradient/loss/checkpoint result was recorded. The probe mistakenly constructed raw RGB from the model's internal `image_size`. The follow-up fixes the synthetic environment RGB to the audited 256×256 contract, adds a CPU shape fixture, and writes passed check records progressively so a later memory failure retains partial measurements. This is a probe fixture correction; no upstream or policy training change.
+
 **Gate B implementation checks.** The first new code revision `f91dc05` passed **9/9 CPU fixtures, 0 failures/skips** in the server PyTorch environment (user-provided output). Post-test review identified an inference-mode tensor used as a differentiable CE target; revision `60aa710` clones it into a regular tensor and adds a focused CPU backward fixture. The user-provided server output for that revision shows **10/10 CPU fixtures passed, 0 failures/skips (0.146 s)**. Locally, AST parsing and `git diff --check` passed; the local Python lacks NumPy/PyTorch, so runtime fixtures skip. The real-model gate remains **BLOCKED** until one bounded real-model run passes.
 
 ## Next-stage readiness audit
@@ -66,16 +70,18 @@ The shared runner currently handles one suite per source-only invocation and det
 
 ## Exact next executable stage
 
-The tar-cleanup push, GRPO checkpoint preflight, GPU capacity snapshot and ten server CPU fixtures are complete. Once the unrelated HalfCheetah GPU job has ended and server4 has enough free GPU/host memory, run **one** GRPO+FTM Gate B probe using synthetic RGB. This does not train or evaluate a policy. Inspect the GPU process list first; do not run alongside another GPU job:
+The tar-cleanup push, GRPO checkpoint preflight, GPU capacity snapshot, ten server CPU fixtures and pinned import check are complete. The second probe exposed a synthetic-input shape bug. After transferring the fixture correction, rerun the expanded CPU suite with CUDA disabled. A further real-model attempt requires a **new** immutable run ID; preserve prior failures rather than relabeling them:
 
 ```bash
 cd /nfs6/jhkim/repos/rlinf
-nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
 source upstream/RLinf/.venv-rlvr-libero-cu121/bin/activate
-set +e
-PYTHONDONTWRITEBYTECODE=1 python -B -m scripts.research.cli.ftm verify-integration \
-  --role grpo --checkpoint-root /nfs6/jhkim/repos/rlinf/checkpoints \
-  --run-id "m2-gateb-grpo-ftm-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+export PYTHONPATH="$PWD/upstream/RLinf${PYTHONPATH:+:$PYTHONPATH}"
+CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 python -B - <<'PY'
+import unittest
+suite = unittest.TestLoader().discover('tests/research', pattern='test_m2_adapters.py')
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+assert result.testsRun == 11 and result.wasSuccessful() and not result.skipped
+PY
 ```
 
 The source-binding CPU gate is complete for the exposed development pair. Authenticate nominal RLDS timing or an aligned one-shot expert dataset, implement and run the bounded real-model Gate B integration check, and seal a genuinely unexposed Camera evaluation set. Those remain independent blockers to training and closed-loop measurement. No training or broad GPU command is executable under the current gates.

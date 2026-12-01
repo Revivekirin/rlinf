@@ -278,7 +278,7 @@ def verify_integration(args):
     try:
         upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
         policy = RLinfOFTAdapter.load(upstream, config)
-        probe_ftm(policy, config, checkpoint, stats, out)
+        probe_ftm(policy, checkpoint, stats, out)
         status["status"] = "VERIFIED"
         status["integration_sha256"] = sha(out / "integration.json")
     except BaseException as exc:
