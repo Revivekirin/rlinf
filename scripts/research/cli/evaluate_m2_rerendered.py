@@ -2,6 +2,7 @@
 
 import argparse
 import gc
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,30 @@ import traceback
 ROOT = Path(__file__).resolve().parents[3]
 EXPOSED_MANIFEST = "configs/research/m2_dev_gateb_grpo_v1.json"
 EXPOSED_SHA256 = "c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce"
+
+
+def exposed_cases(dataset, selected, all_exposed):
+    """Freeze the complete exposed R1 set without duplicating nominal starts."""
+    if not all_exposed:
+        return selected
+    if len(dataset.get("observations", {})) != 36 or len(dataset.get("pairs", [])) != 27:
+        raise ValueError("Complete archived R1 exposure set is unavailable")
+    reference = list(selected.values())
+    if len({(case["seed"], case["horizon"]) for case in reference}) != 1:
+        raise ValueError("Pilot seed and horizon differ across views")
+    seed, horizon = reference[0]["seed"], reference[0]["horizon"]
+    cases = {}
+    for obs_id, observation in sorted(dataset["observations"].items()):
+        view = "id" if observation["camera_id"] == "canonical" else "ood"
+        case = {"pair_id": observation["state_id"] if view == "id" else obs_id,
+                "view": view, "observation": observation, "seed": seed, "horizon": horizon}
+        key = hashlib.sha256(json.dumps(case, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        if key in cases:
+            raise ValueError("Repeated R1 observation identity")
+        cases[key] = case
+    if {case["observation"]["observation_id"] for case in cases.values()} != set(dataset["observations"]):
+        raise ValueError("Incomplete exposed R1 observation set")
+    return cases
 
 
 def evaluate(args, out):
@@ -35,10 +60,10 @@ def evaluate(args, out):
     if sha(source_path) != EXPOSED_SHA256:
         raise ValueError("Exposed R1/R2 diagnostic selection changed")
     source = read_json(source_path)
-    cases = source["cases"]
-    if (source.get("protocol") != "development_diagnostic" or len(cases) != 2
-            or {case["view"] for case in cases.values()} != {"id", "ood"}
-            or len({case["pair_id"] for case in cases.values()}) != 1):
+    selected = source["cases"]
+    if (source.get("protocol") != "development_diagnostic" or len(selected) != 2
+            or {case["view"] for case in selected.values()} != {"id", "ood"}
+            or len({case["pair_id"] for case in selected.values()}) != 1):
         raise ValueError("Expected one previously exposed canonical/Camera pair")
     case_source = root / source["case_source_manifest"]
     if sha(case_source) != source["case_source_manifest_sha256"]:
@@ -49,6 +74,7 @@ def evaluate(args, out):
             or read_json(r1 / "status.json")["status"] != "PASS"):
         raise ValueError("Exposed R1 source data changed")
     dataset = read_json(r1 / "dataset.json")
+    cases = exposed_cases(dataset, selected, args.all_exposed_r1)
     identities = {}
     config_by_role, checkpoint_by_role = {}, {}
     for role in ("grpo", "sft"):
@@ -84,15 +110,25 @@ def evaluate(args, out):
                                    "archived_model_sha256": case["observation"]["model_sha256"],
                                    "archived_rgb_sha256": array_hash(archived["main_image_policy"]),
                                    "state_sha256": alignment["state_sha256"],
-                                   "view": case["view"]}
-        by_view = {value["view"]: value for value in identities.values()}
-        if (by_view["id"]["model_sha256"] != by_view["ood"]["model_sha256"]
-                or by_view["id"]["state_sha256"] != by_view["ood"]["state_sha256"]
-                or by_view["id"]["proprio_sha256"] != by_view["ood"]["proprio_sha256"]
-                or by_view["id"]["rgb_sha256"] == by_view["ood"]["rgb_sha256"]):
-            raise ValueError("Rerendered pair lacks same state/model or distinct camera images")
+                                   "view": case["view"],
+                                   "state_id": case["observation"]["state_id"]}
+        by_state = {}
+        for identity in identities.values():
+            by_state.setdefault(identity["state_id"], []).append(identity)
+        for group in by_state.values():
+            nominal = [item for item in group if item["view"] == "id"]
+            shifted = [item for item in group if item["view"] == "ood"]
+            if (len(nominal) != 1 or len(shifted) != (3 if args.all_exposed_r1 else 1)
+                    or any(item["model_sha256"] != nominal[0]["model_sha256"]
+                           or item["state_sha256"] != nominal[0]["state_sha256"]
+                           or item["proprio_sha256"] != nominal[0]["proprio_sha256"]
+                           or item["rgb_sha256"] == nominal[0]["rgb_sha256"] for item in shifted)):
+                raise ValueError("Rerendered pair lacks same state/model or distinct camera images")
         manifest = {"schema": 1, "status": "PROVISIONAL", "protocol": "rerendered_exposed_diagnostic",
-                    "scope": "previously exposed R1/R2 case identities; fresh model/RGB; never final evaluation",
+                    "scope": ("all 36 exposed R1 observations; fresh model/RGB; never final evaluation"
+                              if args.all_exposed_r1 else
+                              "previously exposed R1/R2 case identities; fresh model/RGB; never final evaluation"),
+                    "selection": "complete_exposed_R1" if args.all_exposed_r1 else "R1_R2_gate_B_pair",
                     "exact_R1_replay": False, "source_manifest_sha256": sha(source_path),
                     "r1_dataset_sha256": sha(r1 / "dataset.json"),
                     "training_manifest_sha256": sha(args.source_manifest),
@@ -145,10 +181,17 @@ def evaluate(args, out):
             torch.cuda.empty_cache()
         paired_ftm = paired_m2_arms(results["grpo"], results["grpo_ftm"])
         paired_sft = paired_m2_arms(results["grpo"], results["sft"])
+        rates = {}
+        for arm, rows in results.items():
+            rates[arm] = {}
+            for view in ("id", "ood"):
+                subset = [row for row in rows if row["case"]["view"] == view]
+                successes = sum(bool(row["success"]) for row in subset)
+                rates[arm][view] = {"n": len(subset), "successes": successes,
+                                    "success_rate": successes / len(subset)}
         summary = {"status": "PROVISIONAL", "phase": "EVALUATED",
                    "scope": manifest["scope"], "exact_R1_replay": False,
-                   "success_rates": {arm: {view: int(next(row for row in rows if row["case"]["view"] == view)["success"])
-                                           for view in ("id", "ood")} for arm, rows in results.items()},
+                   "success_rates": rates,
                    "paired_grpo_vs_ftm": paired_ftm, "paired_grpo_vs_sft": paired_sft,
                    "compute": compute, "manifest_sha256": sha(out / "manifest.json")}
         write_json(out / "summary.json", summary)
@@ -163,6 +206,8 @@ def main():
     parser.add_argument("--source-manifest", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--all-exposed-r1", action="store_true",
+                        help="Use all 9 nominal and 27 Camera observations previously exposed in R1")
     args = parser.parse_args()
     from scripts.research.core.artifacts import create_run, write_json
     from scripts.common.integrity import sha
