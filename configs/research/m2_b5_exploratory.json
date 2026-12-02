@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "protocol": "exploratory_one_shot_camera",
-  "status": "BLOCKED_PENDING_NATIVE_ACTION_CADENCE",
+  "status": "PROVISIONAL_PREREGISTERED",
   "promotable_to_verified": false,
   "source_repo": "Bingqiii/LIBERO-CrossView-Pairs",
   "source_revision": "591d0a05a21071bcab17309d6d58271a1a092bd0",
@@ -10,12 +10,16 @@
   "trainable_adapter": "new_zero_initialized_fused_feature_ftm_on_frozen_grpo",
   "strict_verified_gate": "scripts.research.data.expert_rlds.audit_one_shot_manifest",
   "no_strict_gate_bypass": true,
-  "start_conditions": [
-    "authenticated_pre_action_image_action_alignment",
-    "authenticated_native_control_step_mapping_for_consecutive_rows",
-    "native_rgb_orientation_and_action_coordinate_convention_checked",
-    "no_demonstrated_evaluation_state_or_frame_leakage"
-  ],
+  "evidence_threshold": {
+    "required_exact_stride1_matches": [450, 1575],
+    "unmatched_episode": 900,
+    "unmatched_episode_cadence": "INFERRED_FROM_SHARED_EXPORTER_AND_ACTION_STATE_DIAGNOSTIC",
+    "rgb_orientation": "INFERRED_FROM_SIX_DIRECT_VS_ROTATED_RLDS_COMPARISONS",
+    "expert_success": "UNVERIFIED",
+    "camera_geometry_and_sampling": "UNVERIFIED",
+    "evaluation_state_overlap": "UNVERIFIED",
+    "promotion_to_verified": "FORBIDDEN_WITHOUT_NEW_SOURCE_EVIDENCE"
+  },
   "bounded_schedule_if_conditions_pass": {
     "optimizer": "AdamW",
     "learning_rate": 0.0001,
@@ -34,5 +38,5 @@
     "checkpoint_selection": "last_update"
   },
   "full_run_schedule": "UNFROZEN",
-  "training_authorized_now": false
+  "training_authorized_now": "ONLY_AFTER_MACHINE_RECHECK_OF_MATCHES_AND_IMMUTABLE_AUDIT"
 }

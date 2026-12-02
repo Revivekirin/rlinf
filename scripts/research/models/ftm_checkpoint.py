@@ -42,6 +42,15 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
                 or not all(dataset.get(key) for key in ("manifest_sha256", "action_stats_sha256",
                                                     "sample_order_sha256", "sources", "evidence"))):
             raise ValueError("Incomplete provisional source and timing provenance")
+    elif protocol == "exploratory_one_shot_camera":
+        if (dataset.get("status") != "PROVISIONAL_B5"
+                or dataset.get("promotion") != "forbidden_without_new_source_evidence"
+                or dataset.get("unmatched_episode_cadence") != "INFERRED"
+                or not all(dataset.get(key) for key in ("manifest_sha256", "action_stats_sha256",
+                                                    "source_audit_sha256", "exploratory_plan_sha256",
+                                                    "readiness_evidence_sha256",
+                                                    "exact_stride1_match_evidence"))):
+            raise ValueError("Incomplete exploratory B5 source and timing provenance")
     else:
         raise ValueError("Unknown FTM training protocol")
     directory.mkdir(parents=True)
@@ -55,7 +64,7 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
         "checkpoint": checkpoint, "dataset": dataset, "action_stats": stats,
         "training": training, "adapter_sha256": sha(directory / "adapter.pt"),
     }
-    if protocol == "provisional_baseline":
+    if protocol in {"provisional_baseline", "exploratory_one_shot_camera"}:
         metadata["status"] = "PROVISIONAL"
     (directory / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     return metadata

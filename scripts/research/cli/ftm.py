@@ -320,6 +320,243 @@ def train_adapter(args):
                       "checkpoint": metadata["checkpoint"]["repo_id"]}, indent=2))
 
 
+def train_b5_exploratory(args):
+    """Three-update, separate PROVISIONAL_B5 probe; strict one-shot gate is untouched."""
+    import io
+    import time
+    import numpy as np
+    import pyarrow.parquet as pq
+    from PIL import Image
+    import torch
+
+    from scripts.research.cli.m2_b5_dataset import digest, paths, selected
+    from scripts.research.data.action_labels import chunk_labels, encode_action
+    from scripts.research.data.expert_rlds import sha_stats
+    from scripts.research.models.ftm import AttachedFTM, trainable_parameters
+    from scripts.research.models.ftm_checkpoint import load_adapter, save_adapter
+    from scripts.research.models.supervised_oft import native_inputs, supervised_forward
+
+    root = args.root.resolve()
+    if (args.output.exists() or not args.output.resolve().is_relative_to(
+            (root / "outputs/research/M2").resolve())):
+        raise ValueError("New exploratory adapter directory must be inside M2 outputs")
+    plan = read_json(args.plan)
+    schedule = plan.get("bounded_schedule_if_conditions_pass", {})
+    order = schedule.get("sample_order")
+    threshold = plan.get("evidence_threshold", {})
+    if (plan.get("schema") != 1 or plan.get("protocol") != "exploratory_one_shot_camera"
+            or plan.get("status") != "PROVISIONAL_PREREGISTERED"
+            or plan.get("promotable_to_verified") is not False
+            or plan.get("episode_indices") != [450, 900, 1575]
+            or not plan.get("no_strict_gate_bypass")
+            or threshold.get("required_exact_stride1_matches") != [450, 1575]
+            or threshold.get("unmatched_episode") != 900
+            or plan.get("full_run_schedule") != "UNFROZEN"
+            or (schedule.get("optimizer"), schedule.get("learning_rate"),
+                schedule.get("weight_decay"), schedule.get("batch_size"),
+                schedule.get("gradient_accumulation"), schedule.get("gradient_l2_clip"),
+                schedule.get("seed"), schedule.get("updates"), schedule.get("sample_reuse"),
+                schedule.get("checkpoint_selection")) !=
+                ("AdamW", 1e-4, 0, 1, 1, 1.0, 3101, 3, "none", "last_update")
+            or order != [{"episode_index": 450, "timestep": 69},
+                         {"episode_index": 900, "timestep": 74},
+                         {"episode_index": 1575, "timestep": 76}]):
+        raise ValueError("Exploratory B5 plan differs from frozen three-update schedule")
+    base, staging, selected_dir, manifests = paths(root)
+    selection = selected(root)
+    audit_path = args.audit.resolve()
+    if not audit_path.is_relative_to((root / "outputs/research/M2").resolve()):
+        raise ValueError("B5 audit must be an immutable M2 run artifact")
+    audit = read_json(audit_path)
+    extraction_path = manifests / "full-extraction.json"
+    validation_path = manifests / "full-validation.json"
+    extraction, validation = read_json(extraction_path), read_json(validation_path)
+    if (audit.get("status") != "BLOCKED" or audit.get("training_executed") is not False
+            or audit.get("m2_sealed_policy_outcomes_opened") is not False
+            or audit.get("action_frequency_vs_native_20hz") != "UNRESOLVED"
+            or audit.get("selection_sha256") != sha(manifests / "selection.json")
+            or audit.get("extraction_sha256") != sha(extraction_path)
+            or audit.get("validation_sha256") != sha(validation_path)
+            or extraction.get("source_selection_sha256") != audit["selection_sha256"]
+            or len(selection["episodes"]) != 3 or len(extraction["episodes"]) != 3):
+        raise ValueError("B5 source audit or selected data identity changed")
+    upstream, config, stats, checkpoint = source_policy(root, "grpo", args.checkpoint_root)
+    if (selection["source_checkpoint"] != {key: checkpoint[key] for key in ("repo_id", "revision")}
+            or sha_stats(stats) != sha_stats(read_json(manifests / "grpo-dataset_statistics.json")
+                                          ["libero_130_no_noops_trajall"]["action"])):
+        raise ValueError("B5 labels differ from pinned GRPO action statistics")
+    by_index = {row["episode_index"]: row for row in selection["episodes"]}
+    extracted = {row["episode_index"]: row for row in extraction["episodes"]}
+    if set(by_index) != {450, 900, 1575} or set(extracted) != set(by_index):
+        raise ValueError("B5 one-shot episode selection changed")
+    for index, row in by_index.items():
+        source = staging / row["source_file"]
+        dest = Path(extracted[index]["selected_file"])
+        if (source.is_symlink() or dest.is_symlink()
+                or not dest.resolve().is_relative_to(selected_dir.resolve())
+                or digest(source) != row["source_sha256"]
+                or digest(dest) != extracted[index]["selected_sha256"]):
+            raise ValueError("B5 source or selected bytes changed")
+    # Recheck both exact full-trajectory matches against the already installed RLDS.
+    import sys
+    import tensorflow as tf
+    import tensorflow_datasets as tfds
+    expert = args.expert_root.resolve()
+    sys.path.insert(0, str(expert))
+    from experiments.fewshot_sft.prepare_dataset import episodes
+    tf.config.set_visible_devices([], "GPU")
+    match_specs = ((450, "libero_goal_no_noops", "libero_goal-train.tfrecord-00001-of-00016__10"),
+                   (1575, "libero_spatial_no_noops", "libero_spatial-train.tfrecord-00014-of-00016__26"))
+    match_evidence = []
+    for index, name, episode_id in match_specs:
+        table = pq.read_table(staging / by_index[index]["source_file"],
+                              columns=["action", "observation.images.front"])
+        target = np.asarray(table["action"].to_pylist(), dtype=np.float32)
+        source = expert / "data/data/modified_libero_rlds" / name / "1.0.0"
+        builder = tfds.builder_from_directory(str(source))
+        matched = False
+        for found_id, episode in episodes(builder):
+            if found_id != episode_id:
+                continue
+            actions = np.asarray([step["action"] for step in episode["steps"]], dtype=np.float32)
+            if (actions.ndim != 2 or actions.shape[1] != 7
+                    or actions.shape[0] < target.shape[0]
+                    or not np.array_equal(actions[:len(target)], target)):
+                raise ValueError("Existing native RLDS actions differ from B5 source")
+            comparisons = []
+            for t in (0, len(target) // 2, len(target) - 1):
+                with Image.open(io.BytesIO(table["observation.images.front"][t].as_py()["bytes"])) as image:
+                    front = np.asarray(image.convert("RGB"), dtype=np.int16)
+                with Image.open(io.BytesIO(episode["steps"][t]["observation"]["image"])) as image:
+                    nominal = np.asarray(image.convert("RGB"), dtype=np.int16)
+                if front.shape != (256, 256, 3) or nominal.shape != (256, 256, 3):
+                    raise ValueError("B5 source/nominal RGB shape mismatch")
+                direct = float(np.abs(front - nominal).mean())
+                rotated = float(np.abs(front[::-1, ::-1] - nominal).mean())
+                if not direct < rotated:
+                    raise ValueError("Exploratory RGB direction evidence changed")
+                comparisons.append({"timestep": t, "direct_mae": direct, "rotated_mae": rotated})
+            match_evidence.append({"episode_index": index, "rlds_episode_id": episode_id,
+                                   "stride": 1, "start": 0, "max_action_error": 0,
+                                   "rgb_orientation": "INFERRED_DIRECT", "comparisons": comparisons})
+            matched = True
+            break
+        if not matched:
+            raise ValueError("Pinned RLDS full-sequence action match unavailable")
+    # The object episode is deliberately labeled inferred, never verified.
+    if len(match_evidence) != 2:
+        raise ValueError("Two exact source matches are required")
+    readiness = {"schema": 1, "status": "PROVISIONAL_B5",
+                 "strict_verified_gate": "unchanged_and_not_passed",
+                 "prior_audit_status": audit["status"], "prior_audit_sha256": sha(audit_path),
+                 "selection_sha256": sha(manifests / "selection.json"),
+                 "extraction_sha256": sha(extraction_path),
+                 "plan_sha256": sha(args.plan),
+                 "exact_stride1_matches": match_evidence,
+                 "object_episode_cadence": "INFERRED_FROM_SHARED_EXPORTER",
+                 "rgb_orientation": "INFERRED_DIRECT_FROM_SIX_COMPARISONS",
+                 "expert_success": "UNVERIFIED", "camera_geometry": "UNVERIFIED",
+                 "evaluation_state_overlap": "UNVERIFIED",
+                 "promotion": "forbidden_without_new_source_evidence"}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with (args.output.parent / "readiness.json").open("x") as stream:
+        stream.write(json.dumps(readiness, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    samples = []
+    for item in order:
+        index, t = item["episode_index"], item["timestep"]
+        row, entry = by_index[index], extracted[index]
+        with np.load(entry["selected_file"], allow_pickle=False) as data:
+            if (set(data.files) != {"rgb", "actions", "state"}
+                    or data["rgb"].shape != (row["length"], 256, 256, 3)
+                    or data["actions"].shape != (row["length"], 7)
+                    or data["state"].shape != (row["length"], 8)):
+                raise ValueError("Selected B5 data differs from native input contract")
+            chunk, valid = chunk_labels(data["actions"], t)
+            tokens = [token for action in chunk for token in encode_action(action, stats)]
+            if len(tokens) != 56 or sum(valid) != 56:
+                raise ValueError("Bounded B5 sample requires eight valid consecutive actions")
+            samples.append({"rgb": data["rgb"][t].copy(), "state": data["state"][t].copy(),
+                            "language": row["language"], "token_ids": tokens,
+                            "valid_positions": valid, "episode_index": index, "timestep": t})
+    torch.manual_seed(3101)
+    policy = RLinfOFTAdapter.load(upstream, config)  # Always the original GRPO; never B3.
+    torch.cuda.reset_peak_memory_stats()
+    started = time.monotonic()
+    with AttachedFTM(policy.model) as attached:
+        if any(torch.count_nonzero(value).item() for value in attached.module.parameters()):
+            raise ValueError("B5 FTM must start from zero gamma/beta")
+        parameters = trainable_parameters(policy.model)
+        if sum(value.numel() for value in parameters) != 4352:
+            raise ValueError("B5 FTM trainable parameter count changed")
+        base_versions = {name: value._version for name, value in policy.model.named_parameters()
+                         if not value.requires_grad}
+        optimizer = torch.optim.AdamW(parameters, lr=1e-4, weight_decay=0)
+        optimizer.zero_grad(set_to_none=True)
+        losses, norms, gradients = [], [], []
+        for sample in samples:
+            inputs = native_inputs(policy.model, torch.from_numpy(sample["rgb"]).unsqueeze(0),
+                                   torch.from_numpy(sample["state"]).unsqueeze(0),
+                                   [sample["language"]])
+            tokens = torch.tensor([sample["token_ids"]], dtype=torch.long,
+                                  device=inputs["input_ids"].device)
+            valid = torch.tensor([sample["valid_positions"]], dtype=torch.bool, device=tokens.device)
+            loss = supervised_forward(policy.model, inputs, tokens, valid)
+            if not torch.isfinite(loss):
+                raise ValueError("Nonfinite exploratory B5 masked CE")
+            loss.backward()
+            gradient = {name: float(torch.linalg.vector_norm(value.grad.detach()).cpu())
+                        for name, value in attached.module.named_parameters()
+                        if value.grad is not None and torch.isfinite(value.grad).all()}
+            if set(gradient) != {"gamma", "beta"} or any(value <= 0 for value in gradient.values()):
+                raise ValueError("Missing or zero B5 FTM gradient")
+            norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
+            optimizer.step()
+            if any(value._version != base_versions[name] for name, value in policy.model.named_parameters()
+                   if name in base_versions):
+                raise ValueError("Frozen GRPO base parameter changed")
+            optimizer.zero_grad(set_to_none=True)
+            losses.append(float(loss.detach().cpu()))
+            norms.append(float(norm.detach().cpu()))
+            gradients.append(gradient)
+        changes = {name: float(torch.linalg.vector_norm(value.detach().cpu()))
+                   for name, value in attached.module.named_parameters()}
+        if set(changes) != {"gamma", "beta"} or any(value <= 0 for value in changes.values()):
+            raise ValueError("B5 adapter did not update")
+        dataset = {"status": "PROVISIONAL_B5", "protocol": "exploratory_one_shot_camera",
+                   "promotion": "forbidden_without_new_source_evidence",
+                   "manifest_sha256": sha(manifests / "selection.json"),
+                   "action_stats_sha256": sha_stats(stats),
+                   "source_audit_sha256": sha(audit_path),
+                   "exploratory_plan_sha256": sha(args.plan),
+                   "readiness_evidence_sha256": sha(args.output.parent / "readiness.json"),
+                   "exact_stride1_match_evidence": match_evidence,
+                   "unmatched_episode_cadence": "INFERRED", "unmatched_episode_index": 900,
+                   "camera_geometry": "UNVERIFIED", "success": "UNVERIFIED",
+                   "evaluation_state_overlap": "UNVERIFIED",
+                   "train_episodes": 3, "train_tasks": [by_index[i]["original_task"] for i in (450, 900, 1575)],
+                   "source_files_sha256": {str(i): by_index[i]["source_sha256"] for i in by_index},
+                   "selected_files_sha256": {str(i): extracted[i]["selected_sha256"] for i in extracted}}
+        training = {"updates": 3, "gradient_steps": 3, "samples": 3,
+                    "unique_demonstrations": 3, "valid_action_tokens": 168,
+                    "sample_order": order, "losses": losses, "gradient_norms": norms,
+                    "parameter_gradient_norms": gradients, "parameter_change_l2": changes,
+                    "frozen_base_version_integrity": True, "optimizer": "AdamW",
+                    "lr": 1e-4, "batch_size": 1, "grad_accum": 1,
+                    "clip_grad_norm": 1.0, "seed": 3101, "selection": "last_update",
+                    "trainable_parameters": sum(p.numel() for p in parameters),
+                    "runtime_seconds": time.monotonic() - started,
+                    "peak_cuda_memory_bytes": torch.cuda.max_memory_allocated()}
+        metadata = save_adapter(args.output, attached.module, checkpoint=checkpoint,
+                                dataset=dataset, stats=stats, training=training)
+        restored, loaded = load_adapter(args.output, expected_checkpoint=checkpoint)
+        if (loaded != metadata or any(not torch.equal(value.detach().cpu(), restored.state_dict()[name])
+                                       for name, value in attached.module.state_dict().items())):
+            raise ValueError("Exploratory B5 adapter reload differs from saved state")
+    print(json.dumps({"adapter": str(args.output), "status": "PROVISIONAL_B5",
+                      "updates": 3, "trainable_parameters": training["trainable_parameters"],
+                      "source_audit_sha256": dataset["source_audit_sha256"]}, indent=2))
+
+
 def evaluate_r1(args):
     import time
     import numpy as np
@@ -546,6 +783,13 @@ def main():
         if name == "evaluate-r1":
             command.add_argument("--adapter", type=Path, required=True)
             command.add_argument("--r1", type=Path, required=True)
+    b5 = commands.add_parser("train-b5-exploratory")
+    b5.add_argument("--root", type=Path, default=ROOT)
+    b5.add_argument("--checkpoint-root", type=Path, required=True)
+    b5.add_argument("--expert-root", type=Path, required=True)
+    b5.add_argument("--plan", type=Path, default=ROOT / "configs/research/m2_b5_exploratory.json")
+    b5.add_argument("--audit", type=Path, required=True)
+    b5.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "build-provisional-manifest":
         build_provisional_manifest(args)
@@ -580,6 +824,19 @@ def main():
                 raise
         else:
             train_adapter(args)
+    elif args.command == "train-b5-exploratory":
+        import traceback
+        try:
+            train_b5_exploratory(args)
+        except BaseException as exc:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            failure = args.output.parent / "failure.json"
+            if not failure.exists():
+                with failure.open("x") as stream:
+                    stream.write(json.dumps({"status": "PROVISIONAL_B5", "result": "FAILED",
+                                             "error": f"{type(exc).__name__}: {exc}",
+                                             "traceback": traceback.format_exc()}, indent=2) + "\n")
+            raise
     elif args.command == "verify-integration":
         verify_integration(args)
     elif args.command == "verify-fla-integration":
