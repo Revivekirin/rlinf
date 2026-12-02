@@ -274,6 +274,141 @@ def validate(root, *, minimal):
     print(json.dumps(result, indent=2))
 
 
+def final_audit(root, run_id):
+    """Inspect only the three pinned source episodes; never infer missing cadence."""
+    import numpy as np
+    import pyarrow.parquet as pq
+    from PIL import Image
+    from scripts.research.data.action_labels import chunk_labels, encode_action
+
+    root = root.resolve()
+    _, staging, selected_dir, manifests = paths(root)
+    selection = selected(root)
+    extraction = json.loads((manifests / "full-extraction.json").read_text())
+    validation = json.loads((manifests / "full-validation.json").read_text())
+    if (validation["extraction_manifest_sha256"] != digest(manifests / "full-extraction.json")
+            or validation["episodes"] != 3 or validation["frames"] != 438
+            or extraction["source_selection_sha256"] != digest(manifests / "selection.json")):
+        raise ValueError("Frozen B5 extraction/validation identity changed")
+    stats = json.loads((manifests / "grpo-dataset_statistics.json").read_text())["libero_130_no_noops_trajall"]["action"]
+    if stats["mask"] != [True] * 6 + [False]:
+        raise ValueError("Unexpected native GRPO action statistics")
+    rows = []
+    for source_row, extracted in zip(selection["episodes"], extraction["episodes"]):
+        if any(extracted[key] != value for key, value in source_row.items()):
+            raise ValueError("Source/selected episode identity mismatch")
+        source_path = staging / source_row["source_file"]
+        selected_path = Path(extracted["selected_file"])
+        if (source_path.is_symlink() or selected_path.is_symlink()
+                or not selected_path.resolve().is_relative_to(selected_dir.resolve())
+                or source_path.stat().st_size != source_row["source_size"]
+                or digest(source_path) != source_row["source_sha256"]
+                or digest(selected_path) != extracted["selected_sha256"]):
+            raise ValueError("Source or selected episode bytes changed")
+        table = pq.read_table(source_path)
+        expected_columns = {"observation.images.front", "observation.images.perturbed",
+                            "observation.state", "action", "timestamp", "frame_index",
+                            "episode_index", "index", "task_index"}
+        if set(table.column_names) != expected_columns or table.num_rows != source_row["length"]:
+            raise ValueError("Unexpected source schema/episode length")
+        source_actions = np.asarray(table["action"].to_pylist(), dtype=np.float32)
+        source_state = np.asarray(table["observation.state"].to_pylist(), dtype=np.float32)
+        frames = table["frame_index"].to_pylist()
+        times = np.asarray(table["timestamp"].to_pylist(), dtype=np.float64)
+        globals_ = table["index"].to_pylist()
+        T = source_row["length"]
+        if (frames != list(range(T)) or globals_ != list(range(globals_[0], globals_[0] + T))
+                or table["episode_index"].to_pylist() != [source_row["episode_index"]] * T
+                or table["task_index"].to_pylist() != [source_row["task_index"]] * T
+                or not np.allclose(times, np.arange(T) / 10, rtol=0, atol=1e-4)
+                or source_actions.shape != (T, 7) or source_state.shape != (T, 8)
+                or not np.isfinite(source_actions).all() or not np.isfinite(source_state).all()
+                or not np.isin(source_actions[:, 6], [-1.0, 1.0]).all()):
+            raise ValueError("Frame, timestamp, action, state or gripper contract failed")
+        with np.load(selected_path, allow_pickle=False) as data:
+            if (set(data.files) != {"rgb", "actions", "state"}
+                    or not np.array_equal(data["actions"], source_actions)
+                    or not np.array_equal(data["state"], source_state)):
+                raise ValueError("Selected actions/state differ from source")
+            selected_rgb = data["rgb"]
+            if selected_rgb.shape != (T, 256, 256, 3) or selected_rgb.dtype != np.uint8:
+                raise ValueError("Selected RGB contract failed")
+            pair_different = 0
+            for index, (nominal, perturbed) in enumerate(zip(
+                    table["observation.images.front"].to_pylist(),
+                    table["observation.images.perturbed"].to_pylist())):
+                with Image.open(io.BytesIO(nominal["bytes"])) as image:
+                    nominal_rgb = np.asarray(image.convert("RGB"))
+                with Image.open(io.BytesIO(perturbed["bytes"])) as image:
+                    perturbed_rgb = np.asarray(image.convert("RGB"))
+                if (nominal_rgb.shape != (256, 256, 3)
+                        or not np.array_equal(perturbed_rgb, selected_rgb[index])):
+                    raise ValueError("Source/selected RGB mismatch")
+                pair_different += int(not np.array_equal(nominal_rgb, perturbed_rgb))
+                chunk, valid = chunk_labels(source_actions, index)
+                tokens = [token for action in chunk for token in encode_action(action, stats)]
+                if len(tokens) != 56 or len(valid) != 56 or sum(valid) != 7 * min(8, T - index):
+                    raise ValueError("Native action chunk/mask failed")
+        delta = np.diff(source_state[:, :3].astype(np.float64), axis=0)
+        def corr(action):
+            return [(float(np.corrcoef(action[:, axis], delta[:, axis])[0, 1])
+                     if np.std(action[:, axis]) and np.std(delta[:, axis]) else None)
+                    for axis in range(3)]
+        rows.append({"episode_index": source_row["episode_index"], "task_index": source_row["task_index"],
+                     "original_task": source_row["original_task"], "length": T,
+                     "source_sha256": source_row["source_sha256"],
+                     "selected_sha256": extracted["selected_sha256"],
+                     "frame_continuity": "PASS", "timestamp_formula": "frame_index / 10",
+                     "timestamp_spacing_seconds": 0.1, "native_action_step_spacing": "UNVERIFIED",
+                     "gripper_values": sorted(set(float(value) for value in source_actions[:, 6])),
+                     "action_first_six_min": source_actions[:, :6].min(axis=0).astype(float).tolist(),
+                     "action_first_six_max": source_actions[:, :6].max(axis=0).astype(float).tolist(),
+                     "source_action_coordinate_frame": "UNVERIFIED",
+                     "rlinf_gripper_transform": "-1 to 1; +1 to 0",
+                     "paired_rgb_different_frames": pair_different,
+                     "action_t_state_delta_correlation": corr(source_actions[:-1, :3]),
+                     "action_t_plus_1_state_delta_correlation": corr(source_actions[1:, :3]),
+                     "native_8x7_chunk_and_terminal_mask": "PASS"})
+    r1_path = root / "outputs/research/R1/r1-capture-20261127T063211Z-3098626/dataset.json"
+    r2_path = root / "outputs/research/R2B/r2b-independent-20261130T055801Z-3655414/manifest.json"
+    m2_plan_path = root / "configs/research/m2_baselines.json"
+    r1 = json.loads(r1_path.read_text())
+    r2 = json.loads(r2_path.read_text())
+    r1_tasks = {f"{observation['task']['suite']}/{observation['task']['name']}"
+                for observation in r1["observations"].values()}
+    r2_tasks = {f"{case['task']['suite']}/{case['task']['name']}"
+                for case in r2["independent"]["cases"]}
+    adapted_tasks = {f"{row['suite']}/{row['original_task']}" for row in selection["episodes"]}
+    if adapted_tasks != r1_tasks or not adapted_tasks <= r2_tasks:
+        raise ValueError("B5 original-task selection differs from exposed R1/R2 task schedule")
+    if not run_id.startswith("m2-b5-audit-") or "/" in run_id or ".." in run_id:
+        raise ValueError("Expected a simple immutable M2-B5 audit run ID")
+    output = root / "outputs/research/M2" / run_id
+    if not output.resolve().is_relative_to((root / "outputs/research/M2").resolve()):
+        raise ValueError("Audit output must stay under immutable M2 runs")
+    output.mkdir(parents=True, exist_ok=False)
+    result = {"schema": 1, "status": "BLOCKED", "readiness": "BLOCKED",
+              "training_executed": False, "source_repo": REPO, "source_revision": REVISION,
+              "selection_sha256": digest(manifests / "selection.json"),
+              "extraction_sha256": digest(manifests / "full-extraction.json"),
+              "validation_sha256": digest(manifests / "full-validation.json"),
+              "r1_dataset_sha256": digest(r1_path), "r2_manifest_sha256": digest(r2_path),
+              "m2_baseline_plan_sha256": digest(m2_plan_path),
+              "episodes": rows, "known_task_overlap_with_exposed_r2": sorted(adapted_tasks & r2_tasks),
+              "known_tasks_without_b5_adaptation": sorted(r2_tasks - adapted_tasks),
+              "physical_state_overlap": "UNVERIFIED", "trajectory_overlap": "UNVERIFIED",
+              "camera_geometry": "UNVERIFIED", "camera_fixed_per_episode": "UNVERIFIED",
+              "unseen_camera_transfer": "UNVERIFIED", "rgb_orientation_vs_native_rlinf": "UNVERIFIED",
+              "expert_success_specific_episodes": "UNVERIFIED",
+              "source_bound_pre_action_alignment": "UNVERIFIED",
+              "action_frequency_vs_native_20hz": "UNRESOLVED",
+              "reason": "10 FPS metadata does not establish whether consecutive rows are consecutive native LIBERO control actions; no producer code or source step mapping is present",
+              "m2_sealed_policy_outcomes_opened": False}
+    write_new(output / "audit.json", result)
+    print(json.dumps({"output": str(output / "audit.json"), "status": result["status"],
+                      "reason": result["reason"], "episodes": len(rows)}, indent=2))
+
+
 def cleanup_plan(root):
     _, staging, _, manifests = paths(root)
     validate(root, minimal=False)
@@ -322,9 +457,11 @@ def cleanup_check(root, *, confirm):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("inspect", "download", "extract", "validate", "cleanup-plan", "cleanup-check"):
+    for command in ("inspect", "download", "extract", "validate", "audit-final", "cleanup-plan", "cleanup-check"):
         p = sub.add_parser(command)
         p.add_argument("--root", type=Path, default=ROOT)
+        if command == "audit-final":
+            p.add_argument("--run-id", required=True)
         if command in ("download", "extract", "validate"):
             p.add_argument("--minimal", action="store_true")
         if command == "cleanup-check":
@@ -334,6 +471,7 @@ def main():
     elif a.command == "download": download(a.root, minimal=a.minimal)
     elif a.command == "extract": extract(a.root, minimal=a.minimal)
     elif a.command == "validate": validate(a.root, minimal=a.minimal)
+    elif a.command == "audit-final": final_audit(a.root, a.run_id)
     elif a.command == "cleanup-plan": cleanup_plan(a.root)
     else: cleanup_check(a.root, confirm=a.confirm)
 
