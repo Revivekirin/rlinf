@@ -12,6 +12,8 @@ import traceback
 ROOT = Path(__file__).resolve().parents[3]
 EXPOSED_MANIFEST = "configs/research/m2_dev_gateb_grpo_v1.json"
 EXPOSED_SHA256 = "c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce"
+R2_GATE_C_CONFIG = "configs/research/r2b_closed_loop.json"
+R2_GATE_C_SHA256 = "820cb171bc9ba0e2e6c06040b7e6acc49a463a01d37f5d56f1ebcb671abdba83"
 
 
 def exposed_cases(dataset, selected, all_exposed):
@@ -35,6 +37,39 @@ def exposed_cases(dataset, selected, all_exposed):
         cases[key] = case
     if {case["observation"]["observation_id"] for case in cases.values()} != set(dataset["observations"]):
         raise ValueError("Incomplete exposed R1 observation set")
+    return cases
+
+
+def r2_gate_c_cases(dataset, config):
+    """Reuse R2 Gate C's exposed highest-severity trial-0 camera selection."""
+    if (config.get("diagnostic_trial") != 0 or config.get("diagnostic_horizon") != 520
+            or config.get("policy_seed") != 3101
+            or config.get("camera_selection") != "highest sealed R1 severity per original task"):
+        raise ValueError("R2 Gate C diagnostic selection changed")
+    chosen = {}
+    for pair in sorted(dataset["pairs"], key=lambda row: row["pair_id"]):
+        shifted = dataset["observations"][pair["ood"]]
+        if shifted["trial"] != config["diagnostic_trial"]:
+            continue
+        suite = shifted["task"]["suite"]
+        if (suite not in chosen or shifted["variant"]["difficulty_level"] >
+                dataset["observations"][chosen[suite]["ood"]]["variant"]["difficulty_level"]):
+            chosen[suite] = pair
+    if set(chosen) != {"libero_goal", "libero_object", "libero_spatial"}:
+        raise ValueError("R2 Gate C's three exposed original tasks are unavailable")
+    cases = {}
+    for pair in chosen.values():
+        for view in ("id", "ood"):
+            observation = dataset["observations"][pair[view]]
+            case = {"pair_id": pair["pair_id"], "view": view,
+                    "observation": observation, "seed": config["policy_seed"],
+                    "horizon": config["diagnostic_horizon"]}
+            key = hashlib.sha256(json.dumps(case, sort_keys=True, allow_nan=False).encode()).hexdigest()
+            if key in cases:
+                raise ValueError("Repeated R2 Gate C case identity")
+            cases[key] = case
+    if len(cases) != 6:
+        raise ValueError("R2 Gate C requires three complete nominal/Camera pairs")
     return cases
 
 
@@ -74,7 +109,13 @@ def evaluate(args, out):
             or read_json(r1 / "status.json")["status"] != "PASS"):
         raise ValueError("Exposed R1 source data changed")
     dataset = read_json(r1 / "dataset.json")
-    cases = exposed_cases(dataset, selected, args.all_exposed_r1)
+    if args.r2_gate_c:
+        gate_c_path = root / R2_GATE_C_CONFIG
+        if sha(gate_c_path) != R2_GATE_C_SHA256:
+            raise ValueError("R2 Gate C protocol file changed")
+        cases = r2_gate_c_cases(dataset, read_json(gate_c_path))
+    else:
+        cases = exposed_cases(dataset, selected, args.all_exposed_r1)
     identities = {}
     config_by_role, checkpoint_by_role = {}, {}
     for role in ("grpo", "sft"):
@@ -125,10 +166,14 @@ def evaluate(args, out):
                            or item["rgb_sha256"] == nominal[0]["rgb_sha256"] for item in shifted)):
                 raise ValueError("Rerendered pair lacks same state/model or distinct camera images")
         manifest = {"schema": 1, "status": "PROVISIONAL", "protocol": "rerendered_exposed_diagnostic",
-                    "scope": ("all 36 exposed R1 observations; fresh model/RGB; never final evaluation"
+                    "scope": ("R2 Gate C's six exposed trial-0 observations; 520-step horizon; fresh model/RGB; never final evaluation"
+                              if args.r2_gate_c else
+                              "all 36 exposed R1 observations; fresh model/RGB; never final evaluation"
                               if args.all_exposed_r1 else
                               "previously exposed R1/R2 case identities; fresh model/RGB; never final evaluation"),
-                    "selection": "complete_exposed_R1" if args.all_exposed_r1 else "R1_R2_gate_B_pair",
+                    "selection": ("R2_gate_C_trial_0" if args.r2_gate_c else
+                                  "complete_exposed_R1" if args.all_exposed_r1 else "R1_R2_gate_B_pair"),
+                    "selection_config_sha256": R2_GATE_C_SHA256 if args.r2_gate_c else None,
                     "exact_R1_replay": False, "source_manifest_sha256": sha(source_path),
                     "r1_dataset_sha256": sha(r1 / "dataset.json"),
                     "training_manifest_sha256": sha(args.source_manifest),
@@ -140,6 +185,15 @@ def evaluate(args, out):
                     "inference": {"native_action_preparation": "openvla_oft", "do_sample": False}}
         write_json(out / "manifest.json", manifest)
         write_json(out / "manifest-seal.json", {"sha256": sha(out / "manifest.json")})
+        if args.preflight_only:
+            summary = {"status": "PROVISIONAL", "phase": "PREFLIGHT_PASS",
+                       "scope": manifest["scope"], "cases": len(cases),
+                       "views": {view: sum(case["view"] == view for case in cases.values())
+                                 for view in ("id", "ood")},
+                       "exact_R1_replay": False,
+                       "manifest_sha256": sha(out / "manifest.json")}
+            write_json(out / "summary.json", summary)
+            return summary
         results, compute = {}, {}
         for role in ("grpo", "sft"):
             policy = RLinfOFTAdapter.load(upstream, config_by_role[role])
@@ -206,8 +260,13 @@ def main():
     parser.add_argument("--source-manifest", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--all-exposed-r1", action="store_true",
-                        help="Use all 9 nominal and 27 Camera observations previously exposed in R1")
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="Verify all selected case and source identities without loading a policy")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--all-exposed-r1", action="store_true",
+                           help="Use all 9 nominal and 27 Camera observations previously exposed in R1")
+    selection.add_argument("--r2-gate-c", action="store_true",
+                           help="Use R2 Gate C's three exposed trial-0 pairs and 520-step horizon")
     args = parser.parse_args()
     from scripts.research.core.artifacts import create_run, write_json
     from scripts.common.integrity import sha
@@ -216,7 +275,7 @@ def main():
     status = {"status": "FAIL", "protocol": "rerendered_exposed_diagnostic", "scope": "PROVISIONAL"}
     try:
         summary = evaluate(args, out)
-        status.update(status="PROVISIONAL", phase="EVALUATED", summary_sha256=sha(out / "summary.json"))
+        status.update(status="PROVISIONAL", phase=summary["phase"], summary_sha256=sha(out / "summary.json"))
         print(json.dumps(summary, indent=2))
     except BaseException as exc:
         status["error"] = f"{type(exc).__name__}: {exc}"

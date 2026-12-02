@@ -94,16 +94,30 @@ def environment_factory(root, assets, staging, replay, dataset):
         with closing(create(bddl_file_name=str(bddl), **options)) as env:
             env.seed(seed)
             index, canonical = camera_config(env.sim)
-            env.reset()
-            # Pinned source/digest checked above, matching R1 loader.
-            init_state = np.asarray(torch.load(initial, map_location="cpu", weights_only=False)[obs["trial"]])
-            init_hash = array_hash(init_state)
-            if not preparing and init_hash != source["selected_init_sha256"]:
-                raise ValueError("R1 initial state changed")
-            env.set_init_state(init_state)
-            for _ in range(source["settling_steps"]):
-                env.step(np.zeros(7))
-            env.sim.forward()
+            if preparing:
+                # R1 collected trials in one environment. Its later resets
+                # can depend on preceding resets. Reproduce that sequence
+                # only for the explicitly rerendered diagnostic.
+                initial_states = torch.load(initial, map_location="cpu", weights_only=False)
+                for trial in range(obs["trial"] + 1):
+                    env.reset()
+                    env.set_init_state(np.asarray(initial_states[trial]))
+                    for _ in range(source["settling_steps"]):
+                        env.step(np.zeros(7))
+                    env.sim.forward()
+                init_state = np.asarray(initial_states[obs["trial"]])
+                init_hash = array_hash(init_state)
+            else:
+                env.reset()
+                # Pinned source/digest checked above, matching R1 loader.
+                init_state = np.asarray(torch.load(initial, map_location="cpu", weights_only=False)[obs["trial"]])
+                init_hash = array_hash(init_state)
+                if init_hash != source["selected_init_sha256"]:
+                    raise ValueError("R1 initial state changed")
+                env.set_init_state(init_state)
+                for _ in range(source["settling_steps"]):
+                    env.step(np.zeros(7))
+                env.sim.forward()
             expected = snapshot(env)
             if not preparing:
                 archived = load_arrays(replay, obs["data"])
