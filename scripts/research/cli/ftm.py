@@ -321,6 +321,8 @@ def train_adapter(args):
 
 
 def evaluate_r1(args):
+    import time
+    import numpy as np
     import torch
 
     from scripts.research.data.camera_pairs import load_arrays
@@ -330,26 +332,61 @@ def evaluate_r1(args):
 
     upstream, config, _stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
     module, metadata = load_adapter(args.adapter, expected_checkpoint=checkpoint)
+    if (args.role != "grpo" or metadata.get("status") != "PROVISIONAL"
+            or metadata.get("dataset", {}).get("timing_status") != "INFERRED"
+            or metadata.get("training", {}).get("updates") != 1000):
+        raise ValueError("R1 offline diagnostic requires the trained provisional GRPO FTM")
+    if not args.output.resolve().is_relative_to((args.root / "outputs/research/M2").resolve()):
+        raise ValueError("M2 offline diagnostic output must be under outputs/research/M2")
     policy = RLinfOFTAdapter.load(upstream, config)
     dataset = verify_dataset(args.r1)
-    records = {}
-    with AttachedFTM(policy.model, module=module) as _attached:
+    inputs = {}
+    for obs_id, observation in dataset["observations"].items():
+        arrays = load_arrays(args.r1, observation["data"])
+        inputs[obs_id] = (arrays["main_image_policy"], arrays["proprio_policy"], observation["language"])
+
+    def infer():
+        records = {}
         for obs_id, observation in dataset["observations"].items():
-            arrays = load_arrays(args.r1, observation["data"])
-            rgb = torch.from_numpy(arrays["main_image_policy"].copy()).unsqueeze(0)
-            states = torch.from_numpy(arrays["proprio_policy"].copy()).unsqueeze(0)
-            actions, result = policy.predict({"main_images": rgb, "states": states,
-                                              "task_descriptions": [observation["language"]]})
+            rgb, state, language = inputs[obs_id]
+            actions, result = policy.predict({"main_images": torch.from_numpy(rgb.copy()).unsqueeze(0),
+                                              "states": torch.from_numpy(state.copy()).unsqueeze(0),
+                                              "task_descriptions": [language]})
             action = actions[0].detach().cpu().numpy()
             tokens = result["forward_inputs"]["action_tokens"][0].detach().cpu().numpy()
             records[obs_id] = {"actions": action, "action_tokens": tokens,
                                "hash": array_hash(action)}
-    rows = comparisons(dataset, {"ftm": records}, {"ftm": checkpoint["repo_id"]})
-    report = {"scope": "R1 offline native inference; no success-rate claim",
-              "adapter_sha256": metadata["adapter_sha256"], "pairs": rows}
+        return records
+
+    torch.cuda.reset_peak_memory_stats()
+    started = time.monotonic()
+    frozen = infer()
+    with AttachedFTM(policy.model, module=module) as _attached:
+        adapted = infer()
+    paired = []
+    for obs_id, observation in dataset["observations"].items():
+        left, right = frozen[obs_id], adapted[obs_id]
+        delta = right["actions"].astype(np.float64) - left["actions"]
+        paired.append({"observation_id": obs_id, "view": "nominal" if observation["camera_id"] == "canonical" else "Camera",
+                       "input_sha256": observation["data"]["sha256"],
+                       "frozen_action_sha256": left["hash"], "ftm_action_sha256": right["hash"],
+                       "action_rms": float(np.sqrt(np.mean(delta ** 2))),
+                       "token_disagreement_count": int(np.count_nonzero(left["action_tokens"] != right["action_tokens"]))})
+    rows = comparisons(dataset, {"frozen_grpo": frozen, "grpo_ftm": adapted},
+                       {"frozen_grpo": checkpoint["repo_id"], "grpo_ftm": metadata["adapter_sha256"]})
+    report = {"status": "PROVISIONAL", "phase": "EVALUATED_OFFLINE", "timing_status": "INFERRED",
+              "scope": "exposed R1 observations; paired native action diagnostic; no success-rate claim",
+              "checkpoint": {key: checkpoint[key] for key in ("repo_id", "revision", "config_sha256")},
+              "adapter_sha256": metadata["adapter_sha256"], "r1_dataset_sha256": sha(args.r1 / "dataset.json"),
+              "observations": paired, "camera_pairs": rows,
+              "compute": {"policy_queries_per_arm": len(dataset["observations"]),
+                          "runtime_seconds": time.monotonic() - started,
+                          "peak_cuda_memory_bytes": torch.cuda.max_memory_allocated()}}
     with args.output.open("x") as stream:
         stream.write(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    print(json.dumps({"output": str(args.output), "pairs": len(rows)}))
+    print(json.dumps({"output": str(args.output), "observations": len(paired),
+                      "pairs_per_arm": len(rows) // 2,
+                      "scope": "offline action diagnostic; no success-rate claim"}))
 
 
 def verify_integration(args):
@@ -373,6 +410,55 @@ def verify_integration(args):
         probe_ftm(policy, checkpoint, stats, out)
         status["status"] = "VERIFIED"
         status["integration_sha256"] = sha(out / "integration.json")
+    except BaseException as exc:
+        status["error"] = f"{type(exc).__name__}: {exc}"
+        (out / "error.log").write_text(traceback.format_exc())
+    finally:
+        del policy
+        gc.collect()
+        if torch.cuda.is_available():
+            status["peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
+            torch.cuda.empty_cache()
+        write_json(out / "status.json", status)
+    print(json.dumps({"run": str(out), "status": status["status"],
+                      "error": status.get("error")}, indent=2))
+    if status["status"] != "VERIFIED":
+        raise SystemExit(1)
+
+
+def verify_fla_integration(args):
+    """Run one bounded real-model SigLIP MLP-only FLA probe."""
+    import gc
+    import traceback
+    import torch
+
+    from scripts.research.core.artifacts import create_run, write_json
+    from scripts.research.models.fla import frozen_target_names
+    from scripts.research.models.fla_integration import probe_fla
+
+    if args.role != "grpo":
+        raise ValueError("First FLA real-model probe is frozen to GRPO")
+    out = create_run(args.root, args.run_id, stage="M2")
+    status = {"stage": "M2-FLA-Gate-B", "status": "FAIL", "role": args.role,
+              "adapter": "fla", "updates": 0, "scope": "RLinf SigLIP MLP-only engineering"}
+    policy = None
+    try:
+        if not torch.cuda.is_available():
+            raise RuntimeError("FLA integration requires CUDA")
+        free, total = torch.cuda.mem_get_info()
+        status["free_cuda_bytes_before"] = free
+        status["total_cuda_bytes"] = total
+        if free < 20_000_000_000:
+            raise RuntimeError("At least 20 GB free CUDA memory required for the bounded FLA probe")
+        upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
+        plan = read_json(args.root / "configs/research/m2_baselines.json")
+        target_path = args.root / plan["schedule"]["fla_target_manifest"]
+        targets = frozen_target_names(args.root, target_path, rank=plan["schedule"]["fla_rank"])
+        policy = RLinfOFTAdapter.load(upstream, config)
+        probe_fla(policy, checkpoint, stats, targets, out)
+        status["status"] = "VERIFIED"
+        status["integration_sha256"] = sha(out / "integration.json")
+        status["target_manifest_sha256"] = sha(target_path)
     except BaseException as exc:
         status["error"] = f"{type(exc).__name__}: {exc}"
         (out / "error.log").write_text(traceback.format_exc())
@@ -415,17 +501,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1", "verify-integration",
+                 "verify-fla-integration",
                  "build-provisional-manifest"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=Path, default=ROOT)
         command.add_argument("--role", choices=("sft", "grpo"), required=name != "build-provisional-manifest")
         command.add_argument("--checkpoint-root", type=Path, required=True)
-        command.add_argument("--output", type=Path, required=name not in ("preflight", "verify-integration"))
+        command.add_argument("--output", type=Path, required=name not in ("preflight", "verify-integration", "verify-fla-integration"))
         if name == "build-provisional-manifest":
             command.add_argument("--expert-root", type=Path, required=True)
             command.add_argument("--reference-source-code", type=Path, required=True)
             command.add_argument("--lag-diagnostic", type=Path, required=True)
-        if name == "verify-integration":
+        if name in ("verify-integration", "verify-fla-integration"):
             command.add_argument("--run-id", required=True)
         if name in ("preflight", "train-nominal"):
             command.add_argument("--expert-root", type=Path, required=True)
@@ -495,6 +582,8 @@ def main():
             train_adapter(args)
     elif args.command == "verify-integration":
         verify_integration(args)
+    elif args.command == "verify-fla-integration":
+        verify_fla_integration(args)
     else:
         evaluate_r1(args)
 

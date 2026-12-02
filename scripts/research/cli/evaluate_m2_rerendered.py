@@ -1,0 +1,186 @@
+"""Matched SFT/GRPO/GRPO+FTM rollouts on an exposed, freshly sealed R1 case."""
+
+import argparse
+import gc
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[3]
+EXPOSED_MANIFEST = "configs/research/m2_dev_gateb_grpo_v1.json"
+EXPOSED_SHA256 = "c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce"
+
+
+def evaluate(args, out):
+    import numpy as np
+    import torch
+
+    from scripts.common.integrity import array_hash, sha
+    from scripts.research.cli.ftm import source_policy
+    from scripts.research.core.artifacts import write_json
+    from scripts.research.data.camera_pairs import load_arrays, save_arrays
+    from scripts.research.data.expert_rlds import verify_provisional_baseline_manifest
+    from scripts.research.data.simulator_state import require_same_state
+    from scripts.research.environments.libero import environment_factory
+    from scripts.research.experiments.closed_loop import rollout_with_adapter
+    from scripts.research.metrics.outcomes import paired_m2_arms
+    from scripts.research.models.checkpoint import read_json
+    from scripts.research.models.ftm_checkpoint import load_adapter
+    from scripts.research.models.rlinf_oft import RLinfOFTAdapter
+
+    root = args.root.resolve()
+    source_path = root / EXPOSED_MANIFEST
+    if sha(source_path) != EXPOSED_SHA256:
+        raise ValueError("Exposed R1/R2 diagnostic selection changed")
+    source = read_json(source_path)
+    cases = source["cases"]
+    if (source.get("protocol") != "development_diagnostic" or len(cases) != 2
+            or {case["view"] for case in cases.values()} != {"id", "ood"}
+            or len({case["pair_id"] for case in cases.values()}) != 1):
+        raise ValueError("Expected one previously exposed canonical/Camera pair")
+    case_source = root / source["case_source_manifest"]
+    if sha(case_source) != source["case_source_manifest_sha256"]:
+        raise ValueError("R2 source case manifest changed")
+    r1 = root / "outputs/research/R1" / read_json(case_source)["r1"]
+    if (sha(r1 / "dataset.json") != source["r1_dataset_sha256"]
+            or sha(r1 / "status.json") != source["r1_status_sha256"]
+            or read_json(r1 / "status.json")["status"] != "PASS"):
+        raise ValueError("Exposed R1 source data changed")
+    dataset = read_json(r1 / "dataset.json")
+    identities = {}
+    config_by_role, checkpoint_by_role = {}, {}
+    for role in ("grpo", "sft"):
+        upstream, config, stats, checkpoint = source_policy(root, role, args.checkpoint_root)
+        config_by_role[role], checkpoint_by_role[role] = config, checkpoint
+        if role == "grpo":
+            if any(source["checkpoint"].get(key) != checkpoint[key] for key in ("repo_id", "revision")):
+                raise ValueError("GRPO checkpoint differs from exposed source cases")
+            verified_source = verify_provisional_baseline_manifest(args.source_manifest, stats)
+            _module, metadata = load_adapter(args.adapter_directory, expected_checkpoint=checkpoint)
+            if (metadata.get("status") != "PROVISIONAL"
+                    or metadata["dataset"].get("timing_status") != "INFERRED"
+                    or metadata["dataset"].get("manifest_sha256") != sha(args.source_manifest)
+                    or metadata["dataset"].get("sample_order_sha256") != verified_source["sample_order_sha256"]
+                    or metadata["training"].get("updates") != 1000):
+                raise ValueError("Expected trained provisional GRPO FTM adapter")
+    with TemporaryDirectory(prefix="m2-rerendered-") as staging:
+        open_case = environment_factory(root, args.assets, staging, r1, dataset)
+        for key, case in sorted(cases.items()):
+            archived = load_arrays(r1, case["observation"]["data"])
+            with open_case(case, preparing=True) as (_env, alignment, measured, arrays):
+                require_same_state({name: value for name, value in archived.items() if name.startswith("state_")},
+                                   {name: value for name, value in arrays.items() if name.startswith("state_")},
+                                   case["observation"]["state_id"], case["view"], "rerendered preflight")
+                if (measured["controller"] != case["observation"]["controller"]
+                        or measured["camera"] != case["observation"]["camera"]
+                        or measured["language"] != case["observation"]["language"]
+                        or not np.array_equal(arrays["proprio_policy"], archived["proprio_policy"])):
+                    raise ValueError("Rerendered case changes controller, camera, instruction or proprioception")
+                identities[key] = {"model_sha256": measured["model_sha256"],
+                                   "rgb_sha256": array_hash(arrays["main_image_policy"]),
+                                   "proprio_sha256": array_hash(arrays["proprio_policy"]),
+                                   "archived_model_sha256": case["observation"]["model_sha256"],
+                                   "archived_rgb_sha256": array_hash(archived["main_image_policy"]),
+                                   "state_sha256": alignment["state_sha256"],
+                                   "view": case["view"]}
+        by_view = {value["view"]: value for value in identities.values()}
+        if (by_view["id"]["model_sha256"] != by_view["ood"]["model_sha256"]
+                or by_view["id"]["state_sha256"] != by_view["ood"]["state_sha256"]
+                or by_view["id"]["proprio_sha256"] != by_view["ood"]["proprio_sha256"]
+                or by_view["id"]["rgb_sha256"] == by_view["ood"]["rgb_sha256"]):
+            raise ValueError("Rerendered pair lacks same state/model or distinct camera images")
+        manifest = {"schema": 1, "status": "PROVISIONAL", "protocol": "rerendered_exposed_diagnostic",
+                    "scope": "previously exposed R1/R2 case identities; fresh model/RGB; never final evaluation",
+                    "exact_R1_replay": False, "source_manifest_sha256": sha(source_path),
+                    "r1_dataset_sha256": sha(r1 / "dataset.json"),
+                    "training_manifest_sha256": sha(args.source_manifest),
+                    "adapter_metadata_sha256": sha(args.adapter_directory / "metadata.json"),
+                    "checkpoints": {role: {name: checkpoint[name] for name in
+                                           ("repo_id", "revision", "config_sha256", "dataset_statistics_sha256")}
+                                    for role, checkpoint in checkpoint_by_role.items()},
+                    "cases": cases, "rerendered_identities": identities,
+                    "inference": {"native_action_preparation": "openvla_oft", "do_sample": False}}
+        write_json(out / "manifest.json", manifest)
+        write_json(out / "manifest-seal.json", {"sha256": sha(out / "manifest.json")})
+        results, compute = {}, {}
+        for role in ("grpo", "sft"):
+            policy = RLinfOFTAdapter.load(upstream, config_by_role[role])
+            arms = ("grpo", "grpo_ftm") if role == "grpo" else ("sft",)
+            for arm in arms:
+                if torch.cuda.is_available():
+                    torch.cuda.reset_peak_memory_stats()
+                started = time.monotonic()
+                rows = []
+                for key, case in sorted(cases.items()):
+                    with open_case(case, preparing=True) as (env, alignment, measured, arrays):
+                        expected = identities[key]
+                        if (measured["model_sha256"] != expected["model_sha256"]
+                                or array_hash(arrays["main_image_policy"]) != expected["rgb_sha256"]
+                                or array_hash(arrays["proprio_policy"]) != expected["proprio_sha256"]
+                                or alignment["state_sha256"] != expected["state_sha256"]):
+                            raise ValueError("Current case differs from sealed rerendered identity")
+                        torch.manual_seed(case["seed"])
+                        torch.cuda.manual_seed_all(case["seed"])
+                        trajectory, outcome = rollout_with_adapter(
+                            env, policy, case["observation"]["language"], case["horizon"],
+                            adapter_directory=args.adapter_directory if arm == "grpo_ftm" else None,
+                            checkpoint=checkpoint_by_role["grpo"] if arm == "grpo_ftm" else None)
+                    episode = out / "episodes" / arm / key
+                    episode.mkdir(parents=True, exist_ok=False)
+                    data = save_arrays(episode / "trajectory.npz", trajectory)
+                    row = {**outcome, "status": "PASS", "case": case, "arm": arm,
+                           "checkpoint": manifest["checkpoints"][role], "data": data,
+                           "rerendered_identity": expected}
+                    write_json(episode / "status.json", row)
+                    rows.append(row)
+                results[arm] = rows
+                compute[arm] = {"runtime_seconds": time.monotonic() - started,
+                                "peak_cuda_memory_bytes": torch.cuda.max_memory_allocated(),
+                                "policy_queries": sum(len(row["query_inputs"]) for row in rows),
+                                "executed_steps": sum(row["steps"] for row in rows)}
+            del policy
+            gc.collect()
+            torch.cuda.empty_cache()
+        paired_ftm = paired_m2_arms(results["grpo"], results["grpo_ftm"])
+        paired_sft = paired_m2_arms(results["grpo"], results["sft"])
+        summary = {"status": "PROVISIONAL", "phase": "EVALUATED",
+                   "scope": manifest["scope"], "exact_R1_replay": False,
+                   "success_rates": {arm: {view: int(next(row for row in rows if row["case"]["view"] == view)["success"])
+                                           for view in ("id", "ood")} for arm, rows in results.items()},
+                   "paired_grpo_vs_ftm": paired_ftm, "paired_grpo_vs_sft": paired_sft,
+                   "compute": compute, "manifest_sha256": sha(out / "manifest.json")}
+        write_json(out / "summary.json", summary)
+        return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--adapter-directory", type=Path, required=True)
+    parser.add_argument("--source-manifest", type=Path, required=True)
+    parser.add_argument("--checkpoint-root", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    args = parser.parse_args()
+    from scripts.research.core.artifacts import create_run, write_json
+    from scripts.common.integrity import sha
+
+    out = create_run(args.root, args.run_id, stage="M2")
+    status = {"status": "FAIL", "protocol": "rerendered_exposed_diagnostic", "scope": "PROVISIONAL"}
+    try:
+        summary = evaluate(args, out)
+        status.update(status="PROVISIONAL", phase="EVALUATED", summary_sha256=sha(out / "summary.json"))
+        print(json.dumps(summary, indent=2))
+    except BaseException as exc:
+        status["error"] = f"{type(exc).__name__}: {exc}"
+        (out / "error.log").write_text(traceback.format_exc())
+        print(json.dumps({"run": str(out), "status": "FAIL", "error": status["error"]}))
+        raise
+    finally:
+        write_json(out / "status.json", status)
+
+
+if __name__ == "__main__":
+    main()

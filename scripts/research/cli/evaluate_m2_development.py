@@ -9,7 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE_RUN = "m2-dev-gateb-grpo-v1"
+SOURCE_MANIFEST = "configs/research/m2_dev_gateb_grpo_v1.json"
+SOURCE_SHA256 = "c50ea06a3afce34a4ac49dfcdc19901f0bebc3a104dd58088253cf969349e2ce"
 
 
 def evaluate(root, run_id, adapter_directory, source_manifest, checkpoint_root, assets):
@@ -30,9 +31,9 @@ def evaluate(root, run_id, adapter_directory, source_manifest, checkpoint_root, 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
         raise ValueError("Run ID must be one path component")
     m2 = root / "outputs/research/M2"
-    source_path = m2 / SOURCE_RUN / "manifest.json"
+    source_path = root / SOURCE_MANIFEST
     frozen = read_json(source_path)
-    if (read_json(source_path.parent / "manifest-seal.json").get("sha256") != sha(source_path)
+    if (sha(source_path) != SOURCE_SHA256
             or frozen.get("protocol") != "development_diagnostic"
             or frozen.get("role") != "grpo" or frozen.get("adapter_directory") is not None
             or len(frozen.get("cases", {})) != 2
