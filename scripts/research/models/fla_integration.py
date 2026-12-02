@@ -77,11 +77,15 @@ def probe_fla(policy, checkpoint, stats, targets, out):
         loss.backward()
         gradients = [p.grad for p in parameters]
         b_gradients = [update.B.grad for update in attached.module.updates.values()]
+        missing_gradients = sum(grad is None for grad in gradients)
+        nonzero_b_targets = sum(grad is not None and bool((grad != 0).any())
+                                for grad in b_gradients)
         checked("adapter_gradients", all(grad is not None and bool(torch.isfinite(grad).all())
                                          for grad in gradients)
-                and any(bool((grad != 0).any()) for grad in b_gradients)
+                and nonzero_b_targets > 0
                 and all(p.grad is None for p in base_parameters),
-                nonzero_B_targets=sum(bool((grad != 0).any()) for grad in b_gradients))
+                missing_gradients=missing_gradients,
+                nonzero_B_targets=nonzero_b_targets)
         del outputs, logits, loss, inputs, target, changed, valid
         contract = out / "synthetic-input.json"
         write_json(contract, {"status": "SYNTHETIC_ONLY", "rgb": "zero uint8 [1,256,256,3]",
