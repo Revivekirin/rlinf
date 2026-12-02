@@ -118,7 +118,9 @@ def train_adapter(args):
     import torch
 
     from scripts.research.data.expert_rlds import (iter_balanced_nominal_samples,
-                                                    iter_one_shot_samples, verify_source_training_manifest)
+                                                    iter_provisional_baseline_samples,
+                                                    iter_one_shot_samples, verify_source_training_manifest,
+                                                    verify_provisional_baseline_manifest)
     from scripts.research.models.ftm import AttachedFTM, trainable_parameters as ftm_parameters
     from scripts.research.models.fla import AttachedFLA, frozen_target_names, trainable_parameters as fla_parameters
     from scripts.research.models.ftm_checkpoint import save_adapter, save_fla_adapter
@@ -126,14 +128,23 @@ def train_adapter(args):
 
     if args.output.exists():
         raise FileExistsError(args.output)
+    if args.bounded_test and args.protocol != "provisional_baseline":
+        raise ValueError("Bounded optimizer tests require the provisional protocol")
+    if args.protocol == "provisional_baseline" and not args.output.resolve().is_relative_to(
+            (args.root / "outputs/research/M2").resolve()):
+        raise ValueError("Provisional adapter output must be under outputs/research/M2")
     plan = read_json(args.plan)
     arm = plan["arms"].get(args.arm)
     if (plan.get("schema") != 1 or plan.get("status") != "PREREGISTERED_NOT_RUN"
-            or arm != {"role": args.role, "adapter": args.adapter, "protocol": args.protocol}):
+            or arm != {"role": args.role, "adapter": args.adapter,
+                       "protocol": "source_only" if args.protocol == "provisional_baseline" else args.protocol}):
         raise ValueError("Requested role, adapter or protocol differs from the frozen M2 arm")
+    if args.protocol == "provisional_baseline" and (args.role != "grpo" or args.arm not in {"B3", "B7"}):
+        raise ValueError("First provisional baseline is frozen to GRPO FTM/FLA")
     schedule = plan["schedule"]
     if (schedule["optimizer"] != "AdamW" or schedule["weight_decay"] != 0
-            or args.lr != schedule["learning_rate"] or args.max_updates != schedule["max_updates"]
+            or args.lr != schedule["learning_rate"]
+            or args.max_updates != (1 if args.bounded_test else schedule["max_updates"])
             or args.grad_accum != schedule["gradient_accumulation"] or args.seed != schedule["seed"]
             or args.rank != schedule["fla_rank"] or schedule["batch_size"] != 1
             or args.clip_grad_norm != schedule["clip_grad_norm_l2"]
@@ -143,7 +154,34 @@ def train_adapter(args):
     target_names = (frozen_target_names(args.root, target_spec_path, rank=args.rank)
                     if args.adapter == "fla" else None)
 
-    if args.protocol == "source_only":
+    if args.protocol == "provisional_baseline":
+        upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
+        source_manifest = verify_provisional_baseline_manifest(args.source_manifest, stats)
+        if len(source_manifest["sample_order"]) != schedule["max_updates"] * args.grad_accum:
+            raise ValueError("Frozen provisional source sample count differs from schedule")
+        if not args.bounded_test:
+            if not args.bounded_evidence or not args.bounded_evidence.is_file():
+                raise ValueError("Passing bounded real-data optimizer evidence is required")
+            bounded = read_json(args.bounded_evidence)
+            if (bounded.get("adapter") != "ftm" or bounded.get("dataset", {}).get("status") != "PROVISIONAL"
+                    or bounded.get("training", {}).get("updates") != 1
+                    or bounded.get("dataset", {}).get("manifest_sha256") != sha(args.source_manifest)
+                    or bounded.get("checkpoint", {}).get("config_sha256") != checkpoint["config_sha256"]
+                    or sha(args.bounded_evidence.parent / "adapter.pt") != bounded.get("adapter_sha256")
+                    or set(bounded.get("training", {}).get("parameter_change_l2", {})) != {"gamma", "beta"}
+                    or not all(value > 0 for value in bounded["training"]["parameter_change_l2"].values())
+                    or not bounded["training"].get("parameter_gradient_norms")):
+                raise ValueError("Bounded optimizer evidence differs from frozen provisional source")
+        dataset = {"status": "PROVISIONAL", "protocol": "provisional_baseline",
+                   "timing_status": "INFERRED", "promotion": "forbidden_without_new_evidence",
+                   "manifest_sha256": sha(args.source_manifest), "action_stats_sha256": source_manifest["action_stats_sha256"],
+                   "dataset_name": "Goal+Spatial+LIBERO-10", "source_revision": SOURCE_REVISION,
+                   "sources": source_manifest["sources"], "evidence": source_manifest["evidence"],
+                   "sample_order_sha256": source_manifest["sample_order_sha256"],
+                   "camera": "nominal", "train_episodes": len(source_manifest["episodes"]),
+                   "train_tasks": sorted({f"{row['suite']}/{row['task']}" for row in source_manifest["episodes"]})}
+        samples = iter_provisional_baseline_samples(args.source_manifest, stats)
+    elif args.protocol == "source_only":
         source_manifest = verify_source_training_manifest(args.source_manifest)
         if len(source_manifest["sample_order"]) != args.max_updates * args.grad_accum:
             raise ValueError("Frozen source sample count differs from training schedule")
@@ -193,7 +231,8 @@ def train_adapter(args):
         optimizer.zero_grad(set_to_none=True)
         updates = gradient_steps = valid_tokens = samples_seen = 0
         unique_steps, unique_demos = set(), set()
-        losses = []
+        losses, gradient_norms, parameter_gradient_norms = [], [], []
+        initial_adapter = {name: value.detach().cpu().clone() for name, value in attached.module.named_parameters()}
         for sample in samples:
             rgb = torch.from_numpy(sample["rgb"]).unsqueeze(0)
             state = torch.from_numpy(sample["state"]).unsqueeze(0)
@@ -217,6 +256,15 @@ def train_adapter(args):
                                                         error_if_nonfinite=True)
             if not torch.isfinite(grad_norm):
                 raise ValueError("Nonfinite adapter gradient norm")
+            if any(parameter.grad is None or not torch.isfinite(parameter.grad).all() for parameter in parameters):
+                raise ValueError("Missing or nonfinite adapter gradients")
+            gradients = {name: float(torch.linalg.vector_norm(value.grad.detach()).cpu())
+                         for name, value in attached.module.named_parameters()}
+            if args.protocol == "provisional_baseline" and args.adapter == "ftm" and (
+                    set(gradients) != {"gamma", "beta"} or any(value <= 0 for value in gradients.values())):
+                raise ValueError("Missing or zero FTM gamma/beta gradients")
+            parameter_gradient_norms.append(gradients)
+            gradient_norms.append(float(grad_norm.detach().cpu()))
             optimizer.step()
             if any(not torch.isfinite(parameter).all() for parameter in parameters):
                 raise ValueError("Nonfinite adapter parameter after optimization")
@@ -229,9 +277,18 @@ def train_adapter(args):
                 break
         if updates != args.max_updates:
             raise ValueError(f"Only {updates} of {args.max_updates} requested updates available")
+        parameter_changes = {name: float(torch.linalg.vector_norm(value.detach().cpu() - initial_adapter[name]))
+                             for name, value in attached.module.named_parameters()}
+        if args.protocol == "provisional_baseline" and (
+                (args.adapter == "ftm" and any(change <= 0 for change in parameter_changes.values()))
+                or (args.adapter == "fla" and not any(change > 0 for change in parameter_changes.values()))):
+            raise ValueError("Provisional adapter parameters did not update")
         training = {"updates": updates, "gradient_steps": gradient_steps, "samples": samples_seen,
                     "unique_timesteps": len(unique_steps), "unique_demonstrations": len(unique_demos),
                     "valid_action_tokens": valid_tokens, "losses": losses,
+                    "gradient_norms": gradient_norms, "parameter_change_l2": parameter_changes,
+                    "parameter_gradient_norms": parameter_gradient_norms,
+                    "frozen_base_version_integrity": True,
                     "optimizer": "AdamW", "lr": args.lr, "batch_size": 1,
                     "grad_accum": args.grad_accum, "seed": args.seed,
                     "clip_grad_norm": args.clip_grad_norm, "precision": str(next(policy.model.parameters()).dtype),
@@ -241,6 +298,7 @@ def train_adapter(args):
                     "trainable_parameters": sum(p.numel() for p in parameters),
                     "integration_evidence_sha256": sha(args.integration_evidence),
                     "baseline_arm": args.arm, "plan_sha256": sha(args.plan),
+                    "selection": "last_update", "bounded_test": args.bounded_test,
                     "fla_target_manifest_sha256": sha(target_spec_path) if target_names else None}
         metadata = save_fn(args.output, attached.module, checkpoint=checkpoint, dataset=dataset,
                            stats=stats, training=training)
@@ -330,15 +388,42 @@ def verify_integration(args):
         raise SystemExit(1)
 
 
+def build_provisional_manifest(args):
+    from scripts.research.data.expert_rlds import provisional_baseline_manifest, sha_stats
+
+    _upstream, _config, stats, _checkpoint = source_policy(args.root, "grpo", args.checkpoint_root)
+    plan = read_json(args.root / "configs/research/m2_baselines.json")
+    schedule = plan["schedule"]
+    if not args.output.resolve().is_relative_to((args.root / "outputs/research/M2").resolve()):
+        raise ValueError("Provisional manifest must be under outputs/research/M2")
+    if (schedule["max_updates"] != 1000 or schedule["seed"] != 3101
+            or schedule["batch_size"] != 1 or schedule["gradient_accumulation"] != 1):
+        raise ValueError("Frozen first-experiment schedule changed")
+    manifest = provisional_baseline_manifest(
+        args.expert_root,
+        {"reference_source_code": args.reference_source_code,
+         "nine_episode_lag_diagnostic": args.lag_diagnostic},
+        stats_sha256=sha_stats(stats), count=1000, seed=3101)
+    with args.output.open("x") as stream:
+        stream.write(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    print(json.dumps({"status": "PROVISIONAL", "manifest": str(args.output),
+                      "samples": len(manifest["sample_order"])}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1", "verify-integration"):
+    for name in ("preflight", "train-nominal", "train-adapter", "evaluate-r1", "verify-integration",
+                 "build-provisional-manifest"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=Path, default=ROOT)
-        command.add_argument("--role", choices=("sft", "grpo"), required=True)
+        command.add_argument("--role", choices=("sft", "grpo"), required=name != "build-provisional-manifest")
         command.add_argument("--checkpoint-root", type=Path, required=True)
         command.add_argument("--output", type=Path, required=name not in ("preflight", "verify-integration"))
+        if name == "build-provisional-manifest":
+            command.add_argument("--expert-root", type=Path, required=True)
+            command.add_argument("--reference-source-code", type=Path, required=True)
+            command.add_argument("--lag-diagnostic", type=Path, required=True)
         if name == "verify-integration":
             command.add_argument("--run-id", required=True)
         if name in ("preflight", "train-nominal"):
@@ -354,13 +439,15 @@ def main():
             command.add_argument("--arm", choices=tuple(f"B{i}" for i in range(2, 10)), required=True)
             command.add_argument("--plan", type=Path, default=ROOT / "configs/research/m2_baselines.json")
             command.add_argument("--adapter", choices=("ftm", "fla"), required=True)
-            command.add_argument("--protocol", choices=("source_only", "one_shot_camera"), required=True)
+            command.add_argument("--protocol", choices=("source_only", "one_shot_camera", "provisional_baseline"), required=True)
             command.add_argument("--expert-root", type=Path)
             command.add_argument("--suite", choices=tuple(SUITES))
             command.add_argument("--timing-evidence", type=Path)
             command.add_argument("--split", type=Path)
             command.add_argument("--dataset-manifest", type=Path)
             command.add_argument("--source-manifest", type=Path)
+            command.add_argument("--bounded-test", action="store_true")
+            command.add_argument("--bounded-evidence", type=Path)
             command.add_argument("--integration-evidence", type=Path, required=True)
             command.add_argument("--max-updates", type=int, required=True)
             command.add_argument("--lr", type=float, default=1e-4)
@@ -372,7 +459,9 @@ def main():
             command.add_argument("--adapter", type=Path, required=True)
             command.add_argument("--r1", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "preflight":
+    if args.command == "build-provisional-manifest":
+        build_provisional_manifest(args)
+    elif args.command == "preflight":
         _upstream, _config, _stats, checkpoint, dataset = nominal_preflight(args)
         print(json.dumps({"checkpoint": checkpoint, "dataset": dataset}, indent=2))
     elif args.command == "train-nominal":
@@ -381,11 +470,28 @@ def main():
         if (args.max_updates <= 0 or args.grad_accum <= 0 or args.rank <= 0
                 or not 0 < args.lr < 1 or args.clip_grad_norm <= 0):
             parser.error("Invalid optimizer, rank or update configuration")
-        if args.protocol == "source_only" and not args.source_manifest:
-            parser.error("Source-only training needs a verified three-suite source manifest")
+        if args.protocol in {"source_only", "provisional_baseline"} and not args.source_manifest:
+            parser.error("Nominal training needs a three-suite source manifest")
         if args.protocol == "one_shot_camera" and not args.dataset_manifest:
             parser.error("One-shot training needs a verified dataset manifest")
-        train_adapter(args)
+        if args.protocol == "provisional_baseline":
+            import traceback
+            if args.output.exists():
+                raise FileExistsError(args.output)
+            try:
+                train_adapter(args)
+            except BaseException as exc:
+                if not args.output.exists():
+                    args.output.mkdir(parents=True, exist_ok=False)
+                failure = args.output / "failure.json"
+                if not failure.exists():
+                    with failure.open("x") as stream:
+                        stream.write(json.dumps({"status": "PROVISIONAL", "result": "FAILED",
+                                                 "error": f"{type(exc).__name__}: {exc}",
+                                                 "traceback": traceback.format_exc()}, indent=2) + "\n")
+                raise
+        else:
+            train_adapter(args)
     elif args.command == "verify-integration":
         verify_integration(args)
     else:

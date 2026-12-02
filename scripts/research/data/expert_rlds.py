@@ -192,6 +192,81 @@ def source_training_manifest(expert_root, contracts, *, count, seed):
             "sample_order_sha256": hashlib.sha256(json.dumps(order, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
 
 
+def provisional_baseline_manifest(expert_root, evidence, *, stats_sha256, count, seed):
+    """Freeze audited nominal bytes for research without asserting historical timing."""
+    if not isinstance(stats_sha256, str) or len(stats_sha256) != 64:
+        raise ValueError("Checkpoint action-statistics hash is required")
+    if set(evidence) != {"reference_source_code", "nine_episode_lag_diagnostic"}:
+        raise ValueError("Reference code and nine-episode lag diagnostic are required")
+    bound_evidence = {}
+    for claim, path in evidence.items():
+        path = Path(path).resolve()
+        if not path.is_file():
+            raise ValueError(f"Missing supporting evidence: {path}")
+        bound_evidence[claim] = {"path": str(path), "sha256": file_sha256(path)}
+    source, episodes = {}, []
+    expert_root = Path(expert_root).resolve()
+    for suite in SUITES:
+        audit_path = expert_root / "outputs/dataset_analysis/trajectory_data" / f"{suite}.json"
+        audit = json.loads(audit_path.read_text())
+        identity = audit.get("source", {})
+        rows = audit.get("episodes")
+        if (audit.get("status") != "AUDITED" or audit.get("synthetic") is not False
+                or audit.get("dataset_name") != SUITES[suite]
+                or identity.get("revision") != SOURCE_REVISION
+                or not isinstance(identity.get("files"), dict) or not identity["files"]
+                or not isinstance(rows, list) or not rows):
+            raise ValueError(f"Missing audited schema or pinned source identity: {suite}")
+        verify_source_inventory(expert_root, suite, audit)
+        source_path = expert_root / "data/data/modified_libero_rlds" / SUITES[suite] / "1.0.0"
+        if {path.name for path in source_path.iterdir() if path.is_file()} != set(identity["files"]):
+            raise ValueError("Provisional source directory contains unpinned files")
+        if len({row.get("episode_id") for row in rows}) != len(rows):
+            raise ValueError("Duplicate audited episode IDs")
+        for row in rows:
+            if (not all(row.get(key) for key in ("episode_id", "task", "sha256", "source_file_path"))
+                    or not isinstance(row.get("steps"), int) or row["steps"] <= 0
+                    or len(row["sha256"]) != 64):
+                raise ValueError("Missing audited episode hash or schema")
+            episodes.append({"suite": suite, "episode_id": row["episode_id"],
+                             "task": row["task"], "steps": row["steps"], "sha256": row["sha256"],
+                             "source_file_path": row["source_file_path"]})
+        source[suite] = {"dataset_name": SUITES[suite],
+                         "source_files_sha256": identity["source_files_sha256"],
+                         "audit_sha256": file_sha256(audit_path)}
+    order = balanced_source_order(episodes, count, seed)
+    return {"schema": 1, "status": "PROVISIONAL", "protocol": "provisional_baseline",
+            "timing_status": "INFERRED", "timing_alignment": "pre_action_inferred",
+            "promotion": "forbidden_without_new_evidence", "source_revision": SOURCE_REVISION,
+            "expert_root": str(expert_root), "action_stats_sha256": stats_sha256,
+            "evidence": bound_evidence, "seed": seed, "episodes": episodes, "sources": source,
+            "sample_order": order,
+            "sample_order_sha256": hashlib.sha256(json.dumps(order, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def verify_provisional_baseline_manifest(path, stats):
+    manifest = json.loads(Path(path).read_text())
+    if (not isinstance(stats, dict) or any(key not in stats or len(stats[key]) != 7
+                                           for key in ("q01", "q99", "mask"))
+            or stats["mask"] != [True] * 6 + [False]):
+        raise ValueError("Invalid native checkpoint action statistics")
+    if (manifest.get("schema") != 1 or manifest.get("status") != "PROVISIONAL"
+            or manifest.get("protocol") != "provisional_baseline"
+            or manifest.get("timing_status") != "INFERRED"
+            or manifest.get("promotion") != "forbidden_without_new_evidence"
+            or manifest.get("source_revision") != SOURCE_REVISION
+            or not isinstance(manifest.get("sample_order"), list) or not manifest["sample_order"]
+            or manifest.get("action_stats_sha256") != sha_stats(stats)):
+        raise ValueError("Invalid provisional manifest or checkpoint action statistics")
+    evidence = {key: value["path"] for key, value in manifest["evidence"].items()}
+    rebuilt = provisional_baseline_manifest(manifest["expert_root"], evidence,
+                                            stats_sha256=sha_stats(stats),
+                                            count=len(manifest["sample_order"]), seed=manifest["seed"])
+    if rebuilt != manifest:
+        raise ValueError("Provisional manifest differs from hashed source evidence")
+    return manifest
+
+
 def verify_source_training_manifest(path):
     """Rebuild from live evidence and reject changed contracts, episodes or sample order."""
     manifest = json.loads(Path(path).read_text())
@@ -228,14 +303,38 @@ def iter_balanced_nominal_samples(manifest, stats):
         yield found[item["suite"], item["episode_id"], item["timestep"]]
 
 
-def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path, *, positions=None):
+def iter_provisional_baseline_samples(path, stats):
+    """Use the native RLDS reader with a separately authenticated provisional gate."""
+    manifest = verify_provisional_baseline_manifest(path, stats)
+    wanted = defaultdict(lambda: defaultdict(set))
+    for item in manifest["sample_order"]:
+        wanted[item["suite"]][item["episode_id"]].add(item["timestep"])
+    found = {}
+    for suite in SUITES:
+        rows = {row["episode_id"]: row for row in manifest["episodes"] if row["suite"] == suite}
+        for sample in iter_nominal_samples(manifest["expert_root"], suite, stats, None, None,
+                                           positions=wanted[suite], provisional_rows=rows):
+            found[suite, sample["episode_id"], sample["timestep"]] = sample
+    if len(found) != len(manifest["sample_order"]):
+        raise ValueError("Provisional sample order has missing or duplicate steps")
+    for item in manifest["sample_order"]:
+        yield found[item["suite"], item["episode_id"], item["timestep"]]
+
+
+def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path, *, positions=None,
+                         provisional_rows=None):
     """Yield source-hash-checked expert image/action chunks for nominal validation."""
     import numpy as np
     from PIL import Image
     import tensorflow as tf
     import tensorflow_datasets as tfds
 
-    audit, rows, selected = audit_and_split(expert_root, suite, timing_path, split_path)
+    if provisional_rows is None:
+        audit, rows, selected = audit_and_split(expert_root, suite, timing_path, split_path)
+    else:
+        rows, selected = provisional_rows, set(provisional_rows)
+        if not rows or not all(row.get("sha256") and row.get("steps") for row in rows.values()):
+            raise ValueError("Missing provisional episode hashes")
     expert_root = Path(expert_root).resolve()
     source_path = expert_root / "data/data/modified_libero_rlds" / SUITES[suite] / "1.0.0"
     if not source_path.is_dir():
@@ -261,19 +360,29 @@ def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path, *, 
         actions = [np.asarray(step["action"], dtype=np.float32) for step in steps]
         if any(action.shape != (ACTION_DIM,) for action in actions):
             raise ValueError("Expert actions must have seven dimensions")
+        if provisional_rows is not None and any(
+                not np.isfinite(action).all() or not -1 <= float(action[6]) <= 1
+                for action in actions):
+            raise ValueError("Invalid provisional native action labels")
         for index, step in enumerate(steps):
             if positions is not None and index not in positions.get(episode_id, ()):
                 continue
             chunk, valid = chunk_labels(actions, index)
             tokens = [token for action in chunk for token in encode_action(action, stats)]
+            if provisional_rows is not None and any(not 31744 <= token < 32000 for token in tokens):
+                raise ValueError("Invalid provisional action tokens")
             with Image.open(io.BytesIO(step["observation"]["image"])) as image:
                 rgb = np.asarray(image.convert("RGB")).copy()
             if rgb.shape != (256, 256, 3) or rgb.dtype != np.uint8:
                 raise ValueError("Expected nominal policy RGB [256,256,3] uint8")
             language = step["language_instruction"]
             language = language.decode() if isinstance(language, bytes) else str(language)
+            state = np.asarray(step["observation"]["state"], dtype=np.float32)
+            if provisional_rows is not None and (state.shape != (8,) or not np.isfinite(state).all()
+                                                  or not language.strip()):
+                raise ValueError("Invalid provisional observation schema")
             yield {
-                "rgb": rgb, "state": np.asarray(step["observation"]["state"], dtype=np.float32),
+                "rgb": rgb, "state": state,
                 "language": language, "token_ids": tokens, "valid_positions": valid,
                 "suite": suite, "episode_id": episode_id, "timestep": index, "original_task": archived["task"],
                 "source_file_path": archived["source_file_path"], "camera": "nominal",

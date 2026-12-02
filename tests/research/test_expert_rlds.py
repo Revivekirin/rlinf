@@ -7,10 +7,52 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from scripts.research.data.expert_rlds import (SOURCE_REVISION, audit_and_split,
-                                               balanced_source_order, verify_source_inventory)
+                                               SUITES, balanced_source_order,
+                                               provisional_baseline_manifest, sha_stats,
+                                               verify_provisional_baseline_manifest,
+                                               verify_source_inventory)
 
 
 class ExpertRLDSGatesTest(unittest.TestCase):
+    def test_provisional_manifest_is_hash_bound_and_cannot_enter_strict_gate(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "outputs/dataset_analysis/trajectory_data"
+            archive.mkdir(parents=True)
+            evidence = {}
+            for claim in ("reference_source_code", "nine_episode_lag_diagnostic"):
+                path = root / f"{claim}.txt"
+                path.write_text(claim)
+                evidence[claim] = path
+            for suite, dataset_name in SUITES.items():
+                shard_root = root / "data/data/modified_libero_rlds" / dataset_name / "1.0.0"
+                shard_root.mkdir(parents=True)
+                shard = shard_root / "part.tfrecord"
+                shard.write_bytes(suite.encode())
+                audit = {"status": "AUDITED", "synthetic": False, "dataset_name": dataset_name,
+                         "source": {"revision": SOURCE_REVISION, "source_files_sha256": "a" * 64,
+                                    "files": {shard.name: {"bytes": shard.stat().st_size,
+                                                           "sha256": hashlib.sha256(shard.read_bytes()).hexdigest()}}},
+                         "episodes": [{"episode_id": f"{suite}-0", "task": "task", "steps": 10,
+                                       "sha256": "b" * 64, "source_file_path": str(shard)}]}
+                (archive / f"{suite}.json").write_text(json.dumps(audit))
+            stats = {"q01": [0] * 7, "q99": [1] * 7, "mask": [True] * 6 + [False]}
+            manifest = provisional_baseline_manifest(root, evidence, stats_sha256=sha_stats(stats),
+                                                     count=12, seed=3101)
+            path = root / "provisional.json"
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(verify_provisional_baseline_manifest(path, stats), manifest)
+            self.assertEqual(manifest["status"], "PROVISIONAL")
+            self.assertEqual(manifest["timing_status"], "INFERRED")
+            with self.assertRaisesRegex(ValueError, "action statistics"):
+                verify_provisional_baseline_manifest(path, {**stats, "q01": [1] * 7})
+            with self.assertRaisesRegex(ValueError, "timing evidence"):
+                audit_and_split(root, "goal", path, path)
+            shard = root / "data/data/modified_libero_rlds" / SUITES["goal"] / "1.0.0/part.tfrecord"
+            shard.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "differs from the audit"):
+                verify_provisional_baseline_manifest(path, stats)
+
     def test_balanced_source_order_is_deterministic_and_episode_balanced(self):
         rows = [{"suite": suite, "task": "task", "episode_id": f"{suite}-{episode}", "steps": 8}
                 for suite in ("goal", "spatial", "long") for episode in range(2)]

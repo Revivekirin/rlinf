@@ -36,6 +36,12 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
     elif protocol == "integration_probe":
         if dataset.get("input") != "synthetic_zero_rgb" or training.get("updates") != 0:
             raise ValueError("Integration probe must use synthetic input and zero updates")
+    elif protocol == "provisional_baseline":
+        if (dataset.get("status") != "PROVISIONAL" or dataset.get("timing_status") != "INFERRED"
+                or dataset.get("promotion") != "forbidden_without_new_evidence"
+                or not all(dataset.get(key) for key in ("manifest_sha256", "action_stats_sha256",
+                                                    "sample_order_sha256", "sources", "evidence"))):
+            raise ValueError("Incomplete provisional source and timing provenance")
     else:
         raise ValueError("Unknown FTM training protocol")
     directory.mkdir(parents=True)
@@ -49,6 +55,8 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
         "checkpoint": checkpoint, "dataset": dataset, "action_stats": stats,
         "training": training, "adapter_sha256": sha(directory / "adapter.pt"),
     }
+    if protocol == "provisional_baseline":
+        metadata["status"] = "PROVISIONAL"
     (directory / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     return metadata
 
@@ -91,6 +99,11 @@ def save_fla_adapter(directory, module, *, checkpoint, dataset, stats, training)
         raise ValueError("Incomplete source checkpoint provenance")
     if not dataset.get("protocol") or not dataset.get("manifest_sha256"):
         raise ValueError("FLA requires a sealed, hashed dataset manifest")
+    if dataset["protocol"] == "provisional_baseline" and (
+            dataset.get("status") != "PROVISIONAL" or dataset.get("timing_status") != "INFERRED"
+            or dataset.get("promotion") != "forbidden_without_new_evidence"
+            or not dataset.get("action_stats_sha256")):
+        raise ValueError("FLA provisional source provenance is incomplete")
     directory.mkdir(parents=True)
     torch.save({key: value.detach().cpu() for key, value in module.state_dict().items()},
                directory / "adapter.pt")
@@ -103,6 +116,8 @@ def save_fla_adapter(directory, module, *, checkpoint, dataset, stats, training)
         "checkpoint": checkpoint, "dataset": dataset, "action_stats": stats,
         "training": training, "adapter_sha256": sha(directory / "adapter.pt"),
     }
+    if dataset["protocol"] == "provisional_baseline":
+        metadata["status"] = "PROVISIONAL"
     (directory / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     return metadata
 
