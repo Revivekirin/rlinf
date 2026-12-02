@@ -5,10 +5,12 @@ import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from scripts.research.data.expert_rlds import (SOURCE_REVISION, audit_and_split,
                                                SUITES, balanced_source_order,
                                                provisional_baseline_manifest, sha_stats,
+                                               iter_provisional_baseline_samples,
                                                verify_provisional_baseline_manifest,
                                                verify_source_inventory)
 
@@ -27,12 +29,13 @@ class ExpertRLDSGatesTest(unittest.TestCase):
             for suite, dataset_name in SUITES.items():
                 shard_root = root / "data/data/modified_libero_rlds" / dataset_name / "1.0.0"
                 shard_root.mkdir(parents=True)
-                shard = shard_root / "part.tfrecord"
+                shard = shard_root / "train/part.tfrecord"
+                shard.parent.mkdir()
                 shard.write_bytes(suite.encode())
                 audit = {"status": "AUDITED", "synthetic": False, "dataset_name": dataset_name,
                          "source": {"revision": SOURCE_REVISION, "source_files_sha256": "a" * 64,
-                                    "files": {shard.name: {"bytes": shard.stat().st_size,
-                                                           "sha256": hashlib.sha256(shard.read_bytes()).hexdigest()}}},
+                                    "files": {"train/part.tfrecord": {"bytes": shard.stat().st_size,
+                                                                       "sha256": hashlib.sha256(shard.read_bytes()).hexdigest()}}},
                          "episodes": [{"episode_id": f"{suite}-0", "task": "task", "steps": 10,
                                        "sha256": "b" * 64, "source_file_path": str(shard)}]}
                 (archive / f"{suite}.json").write_text(json.dumps(audit))
@@ -44,11 +47,22 @@ class ExpertRLDSGatesTest(unittest.TestCase):
             self.assertEqual(verify_provisional_baseline_manifest(path, stats), manifest)
             self.assertEqual(manifest["status"], "PROVISIONAL")
             self.assertEqual(manifest["timing_status"], "INFERRED")
+            calls = []
+            def selected_reader(_root, suite, _stats, _timing, _split, *, positions, provisional_rows):
+                calls.append((suite, set(provisional_rows)))
+                for episode_id, indices in positions.items():
+                    for index in indices:
+                        yield {"suite": suite, "episode_id": episode_id, "timestep": index}
+            with patch("scripts.research.data.expert_rlds.iter_nominal_samples", selected_reader):
+                samples = list(iter_provisional_baseline_samples(path, stats, limit=1))
+            self.assertEqual(len(samples), 1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(samples[0], manifest["sample_order"][0])
             with self.assertRaisesRegex(ValueError, "action statistics"):
                 verify_provisional_baseline_manifest(path, {**stats, "q01": [1] * 7})
             with self.assertRaisesRegex(ValueError, "timing evidence"):
                 audit_and_split(root, "goal", path, path)
-            shard = root / "data/data/modified_libero_rlds" / SUITES["goal"] / "1.0.0/part.tfrecord"
+            shard = root / "data/data/modified_libero_rlds" / SUITES["goal"] / "1.0.0/train/part.tfrecord"
             shard.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "differs from the audit"):
                 verify_provisional_baseline_manifest(path, stats)

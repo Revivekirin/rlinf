@@ -219,8 +219,15 @@ def provisional_baseline_manifest(expert_root, evidence, *, stats_sha256, count,
             raise ValueError(f"Missing audited schema or pinned source identity: {suite}")
         verify_source_inventory(expert_root, suite, audit)
         source_path = expert_root / "data/data/modified_libero_rlds" / SUITES[suite] / "1.0.0"
-        if {path.name for path in source_path.iterdir() if path.is_file()} != set(identity["files"]):
-            raise ValueError("Provisional source directory contains unpinned files")
+        # Match the original auditor's recursive, relative-path inventory. TFDS
+        # shards can live below split directories rather than at version root.
+        actual_files = {str(path.relative_to(source_path)) for path in source_path.rglob("*")
+                        if path.is_file() and ".git" not in path.parts and ".cache" not in path.parts
+                        and not path.name.startswith("dataset_statistics_")}
+        if actual_files != set(identity["files"]):
+            raise ValueError(f"Provisional source inventory differs: {suite}; "
+                             f"extra={sorted(actual_files - set(identity['files']))}, "
+                             f"missing={sorted(set(identity['files']) - actual_files)}")
         if len({row.get("episode_id") for row in rows}) != len(rows):
             raise ValueError("Duplicate audited episode IDs")
         for row in rows:
@@ -303,21 +310,27 @@ def iter_balanced_nominal_samples(manifest, stats):
         yield found[item["suite"], item["episode_id"], item["timestep"]]
 
 
-def iter_provisional_baseline_samples(path, stats):
+def iter_provisional_baseline_samples(path, stats, *, limit=None):
     """Use the native RLDS reader with a separately authenticated provisional gate."""
     manifest = verify_provisional_baseline_manifest(path, stats)
+    if limit is not None and (not isinstance(limit, int) or limit <= 0):
+        raise ValueError("Positive provisional sample limit required")
+    order = manifest["sample_order"][:limit]
     wanted = defaultdict(lambda: defaultdict(set))
-    for item in manifest["sample_order"]:
+    for item in order:
         wanted[item["suite"]][item["episode_id"]].add(item["timestep"])
     found = {}
     for suite in SUITES:
-        rows = {row["episode_id"]: row for row in manifest["episodes"] if row["suite"] == suite}
+        if not wanted[suite]:
+            continue
+        rows = {row["episode_id"]: row for row in manifest["episodes"]
+                if row["suite"] == suite and row["episode_id"] in wanted[suite]}
         for sample in iter_nominal_samples(manifest["expert_root"], suite, stats, None, None,
                                            positions=wanted[suite], provisional_rows=rows):
             found[suite, sample["episode_id"], sample["timestep"]] = sample
-    if len(found) != len(manifest["sample_order"]):
+    if len(found) != len(order):
         raise ValueError("Provisional sample order has missing or duplicate steps")
-    for item in manifest["sample_order"]:
+    for item in order:
         yield found[item["suite"], item["episode_id"], item["timestep"]]
 
 
@@ -388,6 +401,8 @@ def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path, *, 
                 "source_file_path": archived["source_file_path"], "camera": "nominal",
             }
         seen.add(episode_id)
+        if provisional_rows is not None and seen == selected:
+            break
     if seen != selected:
         raise ValueError(f"Missing selected source episodes: {sorted(selected - seen)}")
 

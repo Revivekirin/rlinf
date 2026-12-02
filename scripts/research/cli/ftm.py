@@ -180,7 +180,8 @@ def train_adapter(args):
                    "sample_order_sha256": source_manifest["sample_order_sha256"],
                    "camera": "nominal", "train_episodes": len(source_manifest["episodes"]),
                    "train_tasks": sorted({f"{row['suite']}/{row['task']}" for row in source_manifest["episodes"]})}
-        samples = iter_provisional_baseline_samples(args.source_manifest, stats)
+        samples = iter_provisional_baseline_samples(args.source_manifest, stats,
+                                                    limit=1 if args.bounded_test else None)
     elif args.protocol == "source_only":
         source_manifest = verify_source_training_manifest(args.source_manifest)
         if len(source_manifest["sample_order"]) != args.max_updates * args.grad_accum:
