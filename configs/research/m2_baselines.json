@@ -10,6 +10,8 @@
     "weight_decay": 0,
     "batch_size": 1,
     "gradient_accumulation": 1,
+    "clip_grad_norm_l2": 1.0,
+    "checkpoint_selection": "final_update_only",
     "max_updates": 1000,
     "seed": 3101,
     "fla_rank": 16,

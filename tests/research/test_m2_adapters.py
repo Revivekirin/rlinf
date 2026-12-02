@@ -16,6 +16,25 @@ except ImportError:
     np = None
 
 from scripts.research.data.expert_rlds import audit_one_shot_manifest, iter_one_shot_samples, sha_stats
+from scripts.research.metrics.outcomes import paired_m2_arms
+
+
+class M2CrossArmOutcomesTest(unittest.TestCase):
+    def test_paired_gained_lost_requires_identical_cases(self):
+        def row(pair, view, success):
+            return {"status": "PASS", "success": success,
+                    "case": {"pair_id": pair, "view": view, "seed": 3101, "horizon": 520,
+                             "observation": {"observation_id": f"{pair}-{view}"}}}
+        frozen = [row("a", "id", True), row("a", "ood", False)]
+        adapted = [row("a", "id", False), row("a", "ood", True)]
+        result = paired_m2_arms(frozen, adapted)
+        self.assertEqual((result["id"]["lost"], result["ood"]["gained"]), (1, 1))
+        with self.assertRaisesRegex(ValueError, "identical cases"):
+            paired_m2_arms(frozen, adapted[:1])
+        altered = [dict(item, case=dict(item["case"])) for item in adapted]
+        altered[0]["case"]["camera_geometry"] = "changed"
+        with self.assertRaisesRegex(ValueError, "sealed case geometry"):
+            paired_m2_arms(frozen, altered)
 
 try:
     import torch

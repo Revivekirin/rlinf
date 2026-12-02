@@ -21,8 +21,11 @@ def save_adapter(directory, module, *, checkpoint, dataset, stats, training):
             raise ValueError(f"Missing source checkpoint identity: {key}")
     protocol = dataset.get("protocol", "source_only")
     if protocol == "source_only":
-        for key in ("dataset_name", "source_revision", "source_files_sha256", "audit_sha256",
-                    "timing_sha256", "split_sha256", "camera"):
+        required = (("dataset_name", "source_revision", "sources", "sample_order_sha256",
+                     "manifest_sha256", "camera") if dataset.get("sources") else
+                    ("dataset_name", "source_revision", "source_files_sha256", "audit_sha256",
+                     "timing_sha256", "split_sha256", "camera"))
+        for key in required:
             if not dataset.get(key):
                 raise ValueError(f"Missing dataset provenance: {key}")
         if dataset["camera"] != "nominal":

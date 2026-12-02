@@ -6,6 +6,8 @@ import json
 import hashlib
 from pathlib import Path
 import sys
+from collections import defaultdict, deque
+import random
 
 from scripts.research.data.action_labels import ACTION_DIM, CHUNK_SIZE, chunk_labels, encode_action
 
@@ -127,7 +129,106 @@ def verify_source_inventory(expert_root, suite, audit):
     return source_path
 
 
-def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path):
+def balanced_source_order(episodes, count, seed):
+    """Freeze a reproducible round robin over tasks and episodes, without replacement."""
+    if not isinstance(count, int) or count <= 0 or not isinstance(seed, int):
+        raise ValueError("Positive sample count and integer seed required")
+    groups = defaultdict(list)
+    seen = set()
+    for row in episodes:
+        suite, task, episode_id, length = (row[key] for key in ("suite", "task", "episode_id", "steps"))
+        if suite not in SUITES or not task or not episode_id or not isinstance(length, int) or length <= 0:
+            raise ValueError("Invalid audited source episode")
+        identity = (suite, episode_id)
+        if identity in seen:
+            raise ValueError("Repeated source episode")
+        seen.add(identity)
+        groups[(suite, task)].append(row)
+    if not groups or sum(row["steps"] for row in episodes) < count:
+        raise ValueError("Not enough unique audited source steps")
+    rng = random.Random(seed)
+    task_queue = deque()
+    episode_queues = {}
+    for key in sorted(groups):
+        rows = sorted(groups[key], key=lambda row: row["episode_id"])
+        rng.shuffle(rows)
+        episode_queues[key] = deque((row, deque(rng.sample(range(row["steps"]), row["steps"])))
+                                    for row in rows)
+        task_queue.append(key)
+    order = []
+    while len(order) < count:
+        key = task_queue.popleft()
+        row, positions = episode_queues[key].popleft()
+        order.append({"suite": row["suite"], "episode_id": row["episode_id"],
+                      "timestep": positions.popleft()})
+        if positions:
+            episode_queues[key].append((row, positions))
+        if episode_queues[key]:
+            task_queue.append(key)
+    return order
+
+
+def source_training_manifest(expert_root, contracts, *, count, seed):
+    """Build only from three independently passing historical RLDS timing gates."""
+    if set(contracts) != set(SUITES):
+        raise ValueError("Goal, Spatial and LIBERO-10 contracts are all required")
+    source, episodes = {}, []
+    for suite in SUITES:
+        timing, split = map(Path, contracts[suite])
+        audit, rows, selected = audit_and_split(expert_root, suite, timing, split)
+        verify_source_inventory(expert_root, suite, audit)
+        source[suite] = {"dataset_name": SUITES[suite],
+                         "source_files_sha256": audit["source"]["source_files_sha256"],
+                         "audit_sha256": file_sha256(Path(expert_root) / "outputs/dataset_analysis/trajectory_data" / f"{suite}.json"),
+                         "timing_path": str(timing.resolve()), "timing_sha256": file_sha256(timing),
+                         "split_path": str(split.resolve()), "split_sha256": file_sha256(split)}
+        episodes.extend({"suite": suite, "episode_id": episode_id,
+                         "task": rows[episode_id]["task"], "steps": rows[episode_id]["steps"],
+                         "sha256": rows[episode_id]["sha256"]} for episode_id in sorted(selected))
+    order = balanced_source_order(episodes, count, seed)
+    return {"schema": 1, "status": "VERIFIED", "protocol": "source_only",
+            "source_revision": SOURCE_REVISION, "expert_root": str(Path(expert_root).resolve()),
+            "seed": seed, "episodes": episodes, "sources": source, "sample_order": order,
+            "sample_order_sha256": hashlib.sha256(json.dumps(order, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def verify_source_training_manifest(path):
+    """Rebuild from live evidence and reject changed contracts, episodes or sample order."""
+    manifest = json.loads(Path(path).read_text())
+    if (manifest.get("schema") != 1 or manifest.get("status") != "VERIFIED"
+            or manifest.get("protocol") != "source_only" or manifest.get("source_revision") != SOURCE_REVISION
+            or not isinstance(manifest.get("sources"), dict) or set(manifest["sources"]) != set(SUITES)
+            or not isinstance(manifest.get("sample_order"), list) or not manifest["sample_order"]):
+        raise ValueError("Incomplete source training manifest")
+    contracts = {suite: (row["timing_path"], row["split_path"])
+                 for suite, row in manifest["sources"].items()}
+    rebuilt = source_training_manifest(manifest["expert_root"], contracts,
+                                       count=len(manifest["sample_order"]), seed=manifest["seed"])
+    if rebuilt != manifest:
+        raise ValueError("Source training manifest differs from audited evidence")
+    return manifest
+
+
+def iter_balanced_nominal_samples(manifest, stats):
+    """Read the existing audited RLDS loader and yield the sealed cross-suite order."""
+    manifest = verify_source_training_manifest(manifest)
+    wanted = defaultdict(lambda: defaultdict(set))
+    for item in manifest["sample_order"]:
+        wanted[item["suite"]][item["episode_id"]].add(item["timestep"])
+    found = {}
+    for suite, source in manifest["sources"].items():
+        for sample in iter_nominal_samples(manifest["expert_root"], suite, stats,
+                                           source["timing_path"], source["split_path"],
+                                           positions=wanted[suite]):
+            key = (suite, sample["episode_id"], sample["timestep"])
+            found[key] = sample
+    if len(found) != len(manifest["sample_order"]):
+        raise ValueError("Frozen source sample order contains missing or duplicate steps")
+    for item in manifest["sample_order"]:
+        yield found[item["suite"], item["episode_id"], item["timestep"]]
+
+
+def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path, *, positions=None):
     """Yield source-hash-checked expert image/action chunks for nominal validation."""
     import numpy as np
     from PIL import Image
@@ -161,6 +262,8 @@ def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path):
         if any(action.shape != (ACTION_DIM,) for action in actions):
             raise ValueError("Expert actions must have seven dimensions")
         for index, step in enumerate(steps):
+            if positions is not None and index not in positions.get(episode_id, ()):
+                continue
             chunk, valid = chunk_labels(actions, index)
             tokens = [token for action in chunk for token in encode_action(action, stats)]
             with Image.open(io.BytesIO(step["observation"]["image"])) as image:
@@ -172,7 +275,7 @@ def iter_nominal_samples(expert_root, suite, stats, timing_path, split_path):
             yield {
                 "rgb": rgb, "state": np.asarray(step["observation"]["state"], dtype=np.float32),
                 "language": language, "token_ids": tokens, "valid_positions": valid,
-                "episode_id": episode_id, "timestep": index, "original_task": archived["task"],
+                "suite": suite, "episode_id": episode_id, "timestep": index, "original_task": archived["task"],
                 "source_file_path": archived["source_file_path"], "camera": "nominal",
             }
         seen.add(episode_id)

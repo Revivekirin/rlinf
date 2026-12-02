@@ -6,10 +6,24 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from scripts.research.data.expert_rlds import SOURCE_REVISION, audit_and_split, verify_source_inventory
+from scripts.research.data.expert_rlds import (SOURCE_REVISION, audit_and_split,
+                                               balanced_source_order, verify_source_inventory)
 
 
 class ExpertRLDSGatesTest(unittest.TestCase):
+    def test_balanced_source_order_is_deterministic_and_episode_balanced(self):
+        rows = [{"suite": suite, "task": "task", "episode_id": f"{suite}-{episode}", "steps": 8}
+                for suite in ("goal", "spatial", "long") for episode in range(2)]
+        order = balanced_source_order(rows, 24, 3101)
+        self.assertEqual(order, balanced_source_order(list(reversed(rows)), 24, 3101))
+        self.assertEqual(len({(row["suite"], row["episode_id"], row["timestep"]) for row in order}), 24)
+        for suite in ("goal", "spatial", "long"):
+            self.assertEqual(sum(row["suite"] == suite for row in order), 8)
+            for episode in range(2):
+                self.assertEqual(sum(row["episode_id"] == f"{suite}-{episode}" for row in order), 4)
+        with self.assertRaisesRegex(ValueError, "Not enough unique"):
+            balanced_source_order(rows, 49, 3101)
+
     def test_requires_timing_provenance_and_task_disjoint_split(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

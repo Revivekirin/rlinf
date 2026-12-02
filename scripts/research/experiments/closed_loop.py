@@ -103,6 +103,15 @@ def run_m2_adapter_episodes(out, manifest, open_case, policy, *, max_units):
                 or manifest["checkpoint"] != source["selection"]["checkpoints"][manifest["role"]]
                 or manifest.get("exposure") != "R1/R2B Gate B cases; prior outcomes exposed; never final evaluation"):
             raise ValueError("M2 development cases differ from their sealed R1/R2B source")
+    elif manifest.get("protocol") == "sealed_camera_panel":
+        root = out.parents[3]
+        expected = bind_m2_camera_panel(root, root / "outputs/research/M2" / manifest["geometry_run"],
+                                        manifest["checkpoint"], manifest["role"],
+                                        adapter_directory=manifest.get("adapter_directory"))
+        if expected != manifest:
+            raise ValueError("M2 Camera panel differs from its measured, checkpoint-bound source")
+    elif manifest.get("protocol") is not None:
+        raise ValueError("Unknown M2 evaluation protocol")
     adapter_directory = manifest.get("adapter_directory")
     if adapter_directory is not None:
         metadata_path = Path(adapter_directory) / "metadata.json"
@@ -168,6 +177,49 @@ def run_m2_adapter_episodes(out, manifest, open_case, policy, *, max_units):
     return {"status": "COMPLETE" if len(completed) == len(cases) else "PARTIAL",
             "episodes": len(completed), "expected": len(cases),
             "outcomes": outcomes(completed.values()) if len(completed) == len(cases) else None}
+
+
+def bind_m2_camera_panel(root, geometry_run, checkpoint, role, *, adapter_directory=None):
+    """Bind an outcome-free measured M2 panel to one frozen policy identity."""
+    from scripts.research.experiments.independent import verify_initializations
+
+    root, geometry_run = Path(root).resolve(), Path(geometry_run).resolve()
+    if geometry_run.parent != root / "outputs/research/M2" or role not in {"sft", "grpo"}:
+        raise ValueError("Expected one sealed M2 geometry run and policy role")
+    plan_path = geometry_run / "render-plan.json"
+    plan = read_json(plan_path)
+    if len(plan.get("cases", ())) != 24:
+        raise ValueError("M2 panel requires 24 physical states")
+    plus = root / "upstream/LIBERO-plus/libero/libero"
+    catalog = read_json(plus / "benchmark/task_classification.json")
+    for spec in plan["cases"]:
+        task, source, variant = spec["task"], spec["source"], spec["variant"]
+        if (not isinstance(task.get("suite"), str) or not isinstance(task.get("name"), str)
+                or (task.get("original_id") is not None and
+                    (not isinstance(task["original_id"], int) or task["original_id"] < 0))
+                or source.get("bddl") != f"bddl_files/{task['suite']}/{task['name']}.bddl"
+                or source.get("init") != f"init_files/{task['suite']}/{task['name']}.pruned_init"
+                or any(sha(plus / source[key]) != source.get(key + "_sha256") for key in ("bddl", "init"))
+                or not any(row["id"] == variant["id"] and row["name"] == variant["name"]
+                           for row in catalog[task["suite"]])):
+            raise ValueError("M2 original task or Camera identity lacks pinned source binding")
+    all_cases = verify_initializations(geometry_run, plan)
+    cases = {key: case for key, case in all_cases.items()
+             if case["condition"]["policy"] == role and case["condition"]["group"] is None}
+    if len(all_cases) != 96 or len(cases) != 48 or len({case["pair_id"] for case in cases.values()}) != 24:
+        raise ValueError("Measured M2 panel does not have matched policy, state and view cases")
+    if not all(checkpoint.get(key) for key in ("repo_id", "revision", "config_sha256", "dataset_statistics_sha256")):
+        raise ValueError("Incomplete frozen checkpoint identity")
+    manifest = {"schema": 1, "protocol": "sealed_camera_panel", "role": role,
+                "checkpoint": checkpoint, "cases": cases,
+                "geometry_run": geometry_run.name, "render_plan_sha256": sha(plan_path),
+                "initializations_sha256": sha(geometry_run / "initializations.json"),
+                "task_catalog_sha256": sha(plus / "benchmark/task_classification.json"),
+                "exposure": "New Camera/state identities in inventoried records; external exposure unresolved"}
+    if adapter_directory is not None:
+        manifest["adapter_directory"] = str(Path(adapter_directory).resolve())
+        manifest["adapter_metadata_sha256"] = sha(Path(adapter_directory) / "metadata.json")
+    return manifest
 
 
 def freeze(root, out, replay, r2a, summary, phase, args=None):

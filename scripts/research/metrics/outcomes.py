@@ -2,10 +2,40 @@
 
 from collections import defaultdict
 
-import numpy as np
+def paired_m2_arms(frozen, adapted):
+    """Compare two complete M2 arm records on identical sealed case identities."""
+    def index(records):
+        result = {}
+        for row in records:
+            case = row["case"]
+            key = (case["pair_id"], case["view"], case["seed"], case["horizon"],
+                   case["observation"]["observation_id"])
+            if key in result or row.get("status") != "PASS" or type(row.get("success")) is not bool:
+                raise ValueError("Incomplete or repeated M2 outcome")
+            result[key] = row
+        return result
+    left, right = index(frozen), index(adapted)
+    if not left or left.keys() != right.keys():
+        raise ValueError("M2 arms do not cover identical cases")
+    if any(left[key]["case"] != right[key]["case"] for key in left):
+        raise ValueError("M2 arms differ in sealed case geometry or task identity")
+    summary = {}
+    for view in ("id", "ood"):
+        keys = [key for key in left if key[1] == view]
+        if not keys:
+            raise ValueError("Both nominal and Camera cases are required")
+        pairs = [(left[key]["success"], right[key]["success"]) for key in keys]
+        summary[view] = {"n": len(keys), "frozen_success": sum(a for a, _ in pairs),
+                         "adapted_success": sum(b for _, b in pairs),
+                         "gained": sum(not a and b for a, b in pairs),
+                         "lost": sum(a and not b for a, b in pairs),
+                         "both_success": sum(a and b for a, b in pairs),
+                         "both_fail": sum(not a and not b for a, b in pairs)}
+    return summary
 
 
 def outcomes(records):
+    import numpy as np
     by_label = defaultdict(dict)
     for row in records:
         case = row["case"]
@@ -54,7 +84,7 @@ def outcomes(records):
                 task = episodes[pair, view]["case"]["observation"]["task"]
                 delta = [int(episodes[pair, side]["success"]) - int(grpo[pair, side]["success"])
                          for side in ("id", "ood")]
-                clusters[(task["suite"], task["original_id"])].append([*delta, delta[0] - delta[1]])
+                clusters[(task["suite"], task["name"])].append([*delta, delta[0] - delta[1]])
             if clusters:
                 values = np.asarray([np.mean(items, axis=0) for _, items in sorted(clusters.items())])
                 point = values.mean(axis=0)

@@ -117,7 +117,8 @@ def train_adapter(args):
     import time
     import torch
 
-    from scripts.research.data.expert_rlds import iter_nominal_samples, iter_one_shot_samples
+    from scripts.research.data.expert_rlds import (iter_balanced_nominal_samples,
+                                                    iter_one_shot_samples, verify_source_training_manifest)
     from scripts.research.models.ftm import AttachedFTM, trainable_parameters as ftm_parameters
     from scripts.research.models.fla import AttachedFLA, frozen_target_names, trainable_parameters as fla_parameters
     from scripts.research.models.ftm_checkpoint import save_adapter, save_fla_adapter
@@ -134,15 +135,25 @@ def train_adapter(args):
     if (schedule["optimizer"] != "AdamW" or schedule["weight_decay"] != 0
             or args.lr != schedule["learning_rate"] or args.max_updates != schedule["max_updates"]
             or args.grad_accum != schedule["gradient_accumulation"] or args.seed != schedule["seed"]
-            or args.rank != schedule["fla_rank"] or schedule["batch_size"] != 1):
+            or args.rank != schedule["fla_rank"] or schedule["batch_size"] != 1
+            or args.clip_grad_norm != schedule["clip_grad_norm_l2"]
+            or schedule["checkpoint_selection"] != "final_update_only"):
         raise ValueError("Training settings differ from the frozen M2 baseline schedule")
     target_spec_path = args.root / schedule["fla_target_manifest"]
     target_names = (frozen_target_names(args.root, target_spec_path, rank=args.rank)
                     if args.adapter == "fla" else None)
 
     if args.protocol == "source_only":
-        upstream, config, stats, checkpoint, dataset = nominal_preflight(args)
-        samples = iter_nominal_samples(args.expert_root, args.suite, stats, args.timing_evidence, args.split)
+        source_manifest = verify_source_training_manifest(args.source_manifest)
+        if len(source_manifest["sample_order"]) != args.max_updates * args.grad_accum:
+            raise ValueError("Frozen source sample count differs from training schedule")
+        upstream, config, stats, checkpoint = source_policy(args.root, args.role, args.checkpoint_root)
+        dataset = {"protocol": "source_only", "manifest_sha256": sha(args.source_manifest),
+                   "dataset_name": "Goal+Spatial+LIBERO-10", "source_revision": SOURCE_REVISION,
+                   "sources": source_manifest["sources"], "sample_order_sha256": source_manifest["sample_order_sha256"],
+                   "camera": "nominal", "train_episodes": len(source_manifest["episodes"]),
+                   "train_tasks": sorted({f"{row['suite']}/{row['task']}" for row in source_manifest["episodes"]})}
+        samples = iter_balanced_nominal_samples(args.source_manifest, stats)
     else:
         upstream, config, stats, checkpoint, dataset = one_shot_preflight(args)
         samples = iter_one_shot_samples(args.dataset_manifest, stats)
@@ -176,6 +187,8 @@ def train_adapter(args):
     with attached_type(policy.model, **({} if args.adapter == "ftm" else {
             "rank": args.rank, "targets": target_names})) as attached:
         parameters = parameter_fn(policy.model)
+        base_versions = {name: value._version for name, value in policy.model.named_parameters()
+                         if not value.requires_grad}
         optimizer = torch.optim.AdamW(parameters, lr=args.lr, weight_decay=0)
         optimizer.zero_grad(set_to_none=True)
         updates = gradient_steps = valid_tokens = samples_seen = 0
@@ -194,14 +207,22 @@ def train_adapter(args):
             gradient_steps += 1
             samples_seen += 1
             valid_tokens += int(valid.sum())
-            unique_steps.add((sample["episode_id"], sample["timestep"]))
+            unique_steps.add((sample.get("suite", sample.get("original_task")), sample["episode_id"], sample["timestep"]))
             if sample.get("demo_id"):
                 unique_demos.add(sample["demo_id"])
             losses.append(float(loss.detach().cpu()))
             if gradient_steps % args.grad_accum:
                 continue
-            torch.nn.utils.clip_grad_norm_(parameters, args.clip_grad_norm)
+            grad_norm = torch.nn.utils.clip_grad_norm_(parameters, args.clip_grad_norm,
+                                                        error_if_nonfinite=True)
+            if not torch.isfinite(grad_norm):
+                raise ValueError("Nonfinite adapter gradient norm")
             optimizer.step()
+            if any(not torch.isfinite(parameter).all() for parameter in parameters):
+                raise ValueError("Nonfinite adapter parameter after optimization")
+            if any(value._version != base_versions[name] for name, value in policy.model.named_parameters()
+                   if name in base_versions):
+                raise ValueError("Frozen base parameter changed during optimization")
             optimizer.zero_grad(set_to_none=True)
             updates += 1
             if updates >= args.max_updates:
@@ -223,6 +244,18 @@ def train_adapter(args):
                     "fla_target_manifest_sha256": sha(target_spec_path) if target_names else None}
         metadata = save_fn(args.output, attached.module, checkpoint=checkpoint, dataset=dataset,
                            stats=stats, training=training)
+        if args.adapter == "ftm":
+            from scripts.research.models.ftm_checkpoint import load_adapter
+            restored, restored_metadata = load_adapter(args.output, expected_checkpoint=checkpoint)
+            if (restored_metadata != metadata or any(not torch.equal(value.detach().cpu(), restored.state_dict()[name])
+                 for name, value in attached.module.state_dict().items())):
+                raise ValueError("Trained adapter reload differs from saved state")
+        else:
+            from scripts.research.models.ftm_checkpoint import load_fla_adapter
+            restored, restored_metadata = load_fla_adapter(args.output, policy.model, expected_checkpoint=checkpoint)
+            if (restored_metadata != metadata or any(not torch.equal(value.detach().cpu(), restored.state_dict()[name])
+                 for name, value in attached.module.state_dict().items())):
+                raise ValueError("Trained adapter reload differs from saved state")
     print(json.dumps({"adapter": str(args.output), "updates": updates,
                       "parameters": training["trainable_parameters"],
                       "checkpoint": metadata["checkpoint"]["repo_id"]}, indent=2))
@@ -327,6 +360,7 @@ def main():
             command.add_argument("--timing-evidence", type=Path)
             command.add_argument("--split", type=Path)
             command.add_argument("--dataset-manifest", type=Path)
+            command.add_argument("--source-manifest", type=Path)
             command.add_argument("--integration-evidence", type=Path, required=True)
             command.add_argument("--max-updates", type=int, required=True)
             command.add_argument("--lr", type=float, default=1e-4)
@@ -347,8 +381,8 @@ def main():
         if (args.max_updates <= 0 or args.grad_accum <= 0 or args.rank <= 0
                 or not 0 < args.lr < 1 or args.clip_grad_norm <= 0):
             parser.error("Invalid optimizer, rank or update configuration")
-        if args.protocol == "source_only" and not all((args.expert_root, args.suite, args.timing_evidence, args.split)):
-            parser.error("Source-only training needs expert root, suite, timing evidence and split")
+        if args.protocol == "source_only" and not args.source_manifest:
+            parser.error("Source-only training needs a verified three-suite source manifest")
         if args.protocol == "one_shot_camera" and not args.dataset_manifest:
             parser.error("One-shot training needs a verified dataset manifest")
         train_adapter(args)
